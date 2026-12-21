@@ -1,4 +1,4 @@
-"""Desktop GUI. v0.1.0-dev3 — P03.8b: simulation only, explicitly non-destructive."""
+"""Vanwa Eraser GUI. Simulation only, explicitly non-destructive."""
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageOps, ImageTk, ImageDraw
@@ -6,6 +6,7 @@ from pathlib import Path
 import argparse, threading, queue, subprocess
 from core import VERSION, fixtures, discover, pc_info, now, simulated, hdd_recipe
 from certificates import generate, summary, validate_destination
+from identity import ERASER_NAME, CHECKPOINT
 from recipe_bridge import execute_recipe, method_label, recipe_decision
 from batch_progress import BatchProgress
 from batch_control import BatchControl
@@ -35,7 +36,7 @@ class App:
     def __init__(self, root, inventory, output):
         self.root=root; self.output=Path(output); self.inventory=inventory
         self.logo=Image.open(LOGO).convert("RGBA"); self.events=queue.Queue(); self.running=False
-        root.title("Thorinux Disk Eraser | v0.1.0-dev3 — P03.8b"); root.geometry("1000x720"); root.minsize(800,600); root.configure(bg=BG)
+        root.title(f"{ERASER_NAME} | v{VERSION} — {CHECKPOINT}"); root.geometry("1000x720"); root.minsize(800,600); root.configure(bg=BG)
         self.batch_control = BatchControl()
         self.animation_angle = 0
         self.animation_job = None
@@ -50,9 +51,9 @@ class App:
         self.header_logo=ImageTk.PhotoImage(self.logo.resize((75,75),Image.Resampling.LANCZOS))
         tk.Label(head,image=self.header_logo,bg=BG).pack(side="left")
         h=tk.Frame(head,bg=BG); h.pack(side="left",padx=14)
-        self.label(h,"THORINUX — DISK ERASER",23,COPPER,True).pack(anchor="w")
+        self.label(h,"VANWA — ERASER",23,COPPER,True).pack(anchor="w")
         self.label(h,"Utilitaire autonome d’effacement sécurisé",12,MUTED).pack(anchor="w")
-        self.label(head,"v0.1.0-dev3 — P03.8b",10,MUTED).pack(side="right")
+        self.label(head,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(side="right")
         tk.Frame(outer,height=2,bg=COPPER).pack(fill="x",pady=12)
         self.label(outer,"RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
         self.body=tk.Frame(outer,bg=BG); self.body.pack(fill="both",expand=True)

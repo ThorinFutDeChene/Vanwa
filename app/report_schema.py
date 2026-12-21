@@ -1,8 +1,15 @@
 """Versioned technical report format."""
 
 import json
+import re
 from datetime import datetime
 from core import VERSION, new_id
+from identity import (
+    ERASER_NAME,
+    LEGACY_ENGINE_NAME,
+    REPORT_PREFIX,
+    LEGACY_REPORT_PREFIX,
+)
 
 SCHEMA_VERSION = 1
 
@@ -43,7 +50,7 @@ def create_report(
         "document_type": "disk_erasure_report",
         "report_id": new_id(),
         "engine": {
-            "name": "Thorinux Disk Eraser",
+            "name": ERASER_NAME,
             "version": VERSION,
         },
         "simulation": True,
@@ -105,7 +112,10 @@ def validate_report(report):
 
         if (
             not isinstance(ident, str)
-            or not ident.startswith("TDE-")
+            or not re.fullmatch(
+                r"(?:VANWA|TDE)-[0-9]{8}-[0-9A-F]{32}",
+                ident,
+            )
             or "/" in ident
             or "\\" in ident
         ):
@@ -113,7 +123,13 @@ def validate_report(report):
 
         engine = report["engine"]
 
-        if engine["name"] != "Thorinux Disk Eraser":
+        expected_engine = (
+            LEGACY_ENGINE_NAME
+            if ident.startswith(LEGACY_REPORT_PREFIX)
+            else ERASER_NAME
+        )
+
+        if engine["name"] != expected_engine:
             raise ValueError("Moteur inconnu")
 
         if not isinstance(engine["version"], str):

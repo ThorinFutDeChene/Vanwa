@@ -3,13 +3,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json, os, subprocess, time, uuid, datetime as dt, stat, struct, fcntl
 
-VERSION = "0.1.0-dev3"
+from identity import VERSION, REPORT_PREFIX
 def run(*args):
     return subprocess.check_output(args, text=True, timeout=20)
 def now():
     return dt.datetime.now().astimezone()
 def new_id():
-    return f"TDE-{now():%Y%m%d}-{uuid.uuid4().hex.upper()}"
+    return f"{REPORT_PREFIX}{now():%Y%m%d}-{uuid.uuid4().hex.upper()}"
 def clean(v):
     return str(v or "").strip() or "Non disponible"
 def read(path):

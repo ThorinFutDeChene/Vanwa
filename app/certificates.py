@@ -6,6 +6,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from xml.sax.saxutils import escape
 import os, tempfile, shutil
 from core import VERSION, new_id, now
+from identity import ERASER_NAME
 
 LOGO=Path(__file__).parent/"assets/thorinux_logo.png"
 COPPER=colors.HexColor("#C47A2C")
@@ -62,7 +63,7 @@ def generate(root, disk, primary, pc, start, end, result, detail, demo=True, cli
     if primary: section("Identification de l’ordinateur",list(pc.items()))
     section("Identification du support",[("Fabricant",disk.brand),("Modèle",disk.model),("N° de série",disk.serial),("Capacité totale",disk.capacity),("Technologie",disk.kind),("Type","Disque système principal (confirmé)" if primary else "Disque secondaire / externe")])
     section("Opération",[("Méthode",disk.method),("Début",start.isoformat(timespec="seconds")),("Fin",end.isoformat(timespec="seconds")),("Durée",str(end-start).split(".")[0]),("Client",client or "Non renseigné"),("Technicien",technician or "Non renseigné"),("Résultat",label),("Contrôle",detail)])
-    story += [Spacer(1,15),p("Aucun effacement physique effectué. Document de recette uniquement. Ne constitue pas un certificat d’effacement."),p(f"Thorinux Disk Eraser v{VERSION}")]
+    story += [Spacer(1,15),p("Aucun effacement physique effectué. Document de recette uniquement. Ne constitue pas un certificat d’effacement."),p(f"{ERASER_NAME} v{VERSION}")]
     fd,temp=tempfile.mkstemp(prefix=".rapport-",suffix=".tmp",dir=dest); os.close(fd)
     try:
         SimpleDocTemplate(temp,pagesize=A4,leftMargin=25,rightMargin=25,topMargin=26,bottomMargin=28,title=ident).build(story)
