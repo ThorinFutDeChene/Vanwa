@@ -2,6 +2,7 @@
 
 import json
 import re
+from uuid import UUID
 from datetime import datetime
 from core import VERSION, new_id
 from identity import (
@@ -47,6 +48,13 @@ def validate_metrics(metrics, support):
         elif key == 'system_uuid' and not support['system_disk']:
             if status != 'not_applicable' or value is not None:
                 raise ValueError('UUID hors support systeme')
+        elif key == 'system_uuid' and status == 'measured':
+            try:
+                ident = UUID(value)
+                if ident.int in (0, (1 << 128) - 1) or str(ident) != value:
+                    raise ValueError('UUID invalide')
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ValueError('UUID invalide') from exc
         elif status != 'unavailable' or value is not None:
             raise ValueError('Mesure physique non qualifiee')
 
@@ -123,6 +131,13 @@ def create_report(
     }
 
     report["technical_metrics"] = simulation_metrics(disk, primary)
+    if primary:
+        try:
+            ident = UUID(str(pc.get('UUID système', '')))
+            if ident.int not in (0, (1 << 128) - 1):
+                report['technical_metrics']['system_uuid'] = {'status': 'measured', 'value': str(ident)}
+        except (ValueError, TypeError):
+            pass
     validate_report(report)
     return report
 
