@@ -4,6 +4,8 @@ import json
 import ssl
 import subprocess
 import tempfile
+import time
+from signature_firewall import SignatureFirewall
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 from pathlib import Path
@@ -25,13 +27,14 @@ def show_signature(app):
         return
     server = None
     session = None
+    firewall = None
     try:
         import qrcode
         from PIL import ImageTk
         ips = addresses()
         if not ips:
             raise ValueError("Aucune adresse réseau disponible")
-        host = simpledialog.askstring("Signature", "Adresse réseau du PC : "+", ".join(ips),
+        host = ips[0] if len(ips) == 1 else simpledialog.askstring("Signature", "Adresse réseau du PC : "+", ".join(ips),
                                       initialvalue=ips[0], parent=app.root)
         if host is None:
             return
@@ -58,6 +61,8 @@ def show_signature(app):
             tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert,key)
             server=start_server(session,persist,host=host,tls=tls)
+            firewall = SignatureFirewall(host, server.server_port)
+            firewall.open()
             url=f"https://{host}:{server.server_port}/{session.token}"
             win=tk.Toplevel(app.root)
             win.title("Signature Vanwa")
@@ -75,6 +80,10 @@ def show_signature(app):
                 if saved:
                     app.signature_saved=True
                     status.configure(text="Signature enregistrée")
+                    win.after(1200, win.destroy)
+                    return
+                if time.monotonic() >= session.deadline:
+                    win.destroy()
                     return
                 if win.winfo_exists():
                     win.after(250,poll)
@@ -89,3 +98,8 @@ def show_signature(app):
         if server:
             server.shutdown()
             server.server_close()
+        if firewall:
+            try:
+                firewall.close()
+            except Exception as exc:
+                messagebox.showwarning("Pare-feu", "Fermeture de la règle UFW à vérifier : "+str(exc), parent=app.root)
