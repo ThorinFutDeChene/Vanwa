@@ -19,7 +19,7 @@ def read(path):
 def pc_info():
     base = Path("/sys/class/dmi/id")
     return {k: clean(read(base / f)) for k, f in
-            {"Marque":"sys_vendor", "Modèle":"product_name", "N° de série":"product_serial"}.items()}
+            {"Marque":"sys_vendor", "Modèle":"product_name", "N° de série":"product_serial", "UUID système":"product_uuid"}.items()}
 
 @dataclass(frozen=True)
 class Disk:
