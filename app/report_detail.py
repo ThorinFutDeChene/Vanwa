@@ -1,0 +1,272 @@
+"""Read-only presentation of validated technical reports."""
+
+from datetime import datetime
+import tkinter as tk
+from tkinter import ttk
+
+from report_schema import validate_report
+
+
+BG = "#171B22"
+PANEL = "#222831"
+FG = "#F2F1EE"
+MUTED = "#ACB3BE"
+COPPER = "#C47A2C"
+GREEN = "#74C69D"
+RED = "#F07878"
+ORANGE = "#E8A45C"
+
+DISCLAIMER = (
+    "RAPPORT DE SIMULATION — NON VALABLE "
+    "COMME CERTIFICAT D'EFFACEMENT PHYSIQUE"
+)
+
+
+def display_value(value):
+    if value is None or value == "":
+        return "Non renseigné"
+
+    return str(value)
+
+
+def format_date(value):
+    return datetime.fromisoformat(value).strftime(
+        "%d/%m/%Y à %H:%M:%S %z"
+    )
+
+
+def format_capacity(value):
+    if value >= 10**12:
+        return f"{value / 10**12:g} To ({value:,} octets)".replace(",", " ")
+
+    return f"{value / 10**9:g} Go ({value:,} octets)".replace(",", " ")
+
+
+def format_duration(value):
+    seconds = int(value)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+
+    return f"{hours:02d} h {minutes:02d} min {seconds:02d} s"
+
+
+def result_color(result):
+    return {
+        "SIMULATION": GREEN,
+        "ÉCHEC": RED,
+        "ANNULATION": ORANGE,
+    }.get(result, FG)
+
+
+def build_sections(report):
+    validate_report(report)
+
+    support = report["support"]
+    operation = report["operation"]
+    intervention = report["intervention"]
+    engine = report["engine"]
+
+    sections = [
+        (
+            "Identification du rapport",
+            (
+                ("Identifiant", report["report_id"]),
+                ("Moteur", engine["name"]),
+                ("Version", engine["version"]),
+                ("Version du schéma", report["schema_version"]),
+            ),
+        ),
+        (
+            "Intervention",
+            (
+                ("Client", intervention["client"]),
+                ("Technicien", intervention["technician"]),
+            ),
+        ),
+        (
+            "Identification du support",
+            (
+                ("Fabricant", support["manufacturer"]),
+                ("Modèle", support["model"]),
+                ("Numéro de série", support["serial"]),
+                ("Capacité", format_capacity(
+                    support["capacity_bytes"]
+                )),
+                ("Technologie", support["technology"]),
+                ("Interface", support["transport"]),
+                (
+                    "Disque système",
+                    "Oui" if support["system_disk"] else "Non",
+                ),
+            ),
+        ),
+    ]
+
+    if support["system_disk"]:
+        computer = report["computer"]
+
+        sections.append((
+            "Identification de l'ordinateur",
+            (
+                ("Marque", computer["Marque"]),
+                ("Modèle", computer["Modèle"]),
+                ("Numéro de série", computer["N° de série"]),
+            ),
+        ))
+
+    sections.extend((
+        (
+            "Opération",
+            (
+                ("Méthode simulée", operation["method"]),
+                ("Début", format_date(operation["started_at"])),
+                ("Fin", format_date(operation["ended_at"])),
+                ("Durée", format_duration(
+                    operation["duration_seconds"]
+                )),
+            ),
+        ),
+        (
+            "Résultat et vérification",
+            (
+                ("Résultat technique", operation["result"]),
+                ("Détail du contrôle", operation["verification_detail"]),
+                ("Simulation", "Oui"),
+                ("Effacement physique vérifié", "Non"),
+            ),
+        ),
+    ))
+
+    return tuple(
+        (
+            title,
+            tuple(
+                (label, display_value(value))
+                for label, value in rows
+            ),
+        )
+        for title, rows in sections
+    )
+
+
+def show_report(parent, report):
+    sections = build_sections(report)
+
+    window = tk.Toplevel(parent)
+    window.title("Vanwa — Rapport technique")
+    window.geometry("820x650")
+    window.minsize(600, 450)
+    window.configure(bg=BG)
+    window.transient(parent)
+
+    header = tk.Frame(window, bg=BG)
+    header.pack(fill="x", padx=18, pady=12)
+
+    tk.Label(
+        header,
+        text="VANWA — RAPPORT TECHNIQUE",
+        font=("Orbitron", 16, "bold"),
+        fg=COPPER,
+        bg=BG,
+    ).pack(anchor="w")
+
+    tk.Label(
+        header,
+        text=DISCLAIMER,
+        font=("DejaVu Sans", 10, "bold"),
+        fg=ORANGE,
+        bg=BG,
+        wraplength=540,
+        justify="left",
+    ).pack(anchor="w", pady=6)
+
+    result = report["operation"]["result"]
+
+    tk.Label(
+        header,
+        text=result,
+        font=("Orbitron", 14, "bold"),
+        fg=result_color(result),
+        bg=BG,
+    ).pack(anchor="w")
+
+    footer = tk.Frame(window, bg=BG)
+    footer.pack(side="bottom", fill="x", padx=18, pady=10)
+
+    ttk.Button(
+        footer,
+        text="Fermer",
+        command=window.destroy,
+    ).pack(side="right")
+
+    tk.Label(
+        footer,
+        text="Consultation en lecture seule",
+        fg=MUTED,
+        bg=BG,
+    ).pack(side="left")
+
+    frame = tk.Frame(window, bg=BG)
+    frame.pack(fill="both", expand=True, padx=18)
+
+    text = tk.Text(
+        frame,
+        bg=PANEL,
+        fg=FG,
+        font=("DejaVu Sans", 11),
+        relief="flat",
+        wrap="word",
+        padx=14,
+        pady=12,
+        spacing3=4,
+    )
+
+    scrollbar = ttk.Scrollbar(
+        frame,
+        orient="vertical",
+        command=text.yview,
+    )
+
+    text.configure(yscrollcommand=scrollbar.set)
+
+    scrollbar.pack(side="right", fill="y")
+    text.pack(fill="both", expand=True)
+
+    text.tag_configure(
+        "section",
+        foreground=COPPER,
+        font=("DejaVu Sans", 13, "bold"),
+        spacing1=12,
+        spacing3=8,
+    )
+
+    text.tag_configure(
+        "label",
+        foreground=MUTED,
+        font=("DejaVu Sans", 10, "bold"),
+    )
+
+    text.tag_configure(
+        "value",
+        foreground=FG,
+        lmargin1=12,
+        lmargin2=12,
+    )
+
+    for title, rows in sections:
+        text.insert("end", title + "\n", "section")
+
+        for label, value in rows:
+            text.insert("end", label + "\n", "label")
+            text.insert("end", value + "\n", "value")
+
+        text.insert("end", "\n")
+
+    text.configure(state="disabled")
+
+    window.bind(
+        "<Escape>",
+        lambda event: window.destroy(),
+    )
+
+    return window

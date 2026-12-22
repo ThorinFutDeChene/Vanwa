@@ -4,6 +4,7 @@ from pathlib import Path
 import json, os, subprocess, time, uuid, datetime as dt, stat, struct, fcntl
 
 from identity import VERSION, REPORT_PREFIX
+from boot_protection import identify_protection
 def run(*args):
     return subprocess.check_output(args, text=True, timeout=20)
 def now():
@@ -48,10 +49,24 @@ def is_usb(node):
     try: resolved = str((Path("/sys/class/block") / name).resolve(strict=True))
     except OSError: return False
     return node.get("tran") == "usb" or any(p.startswith("usb") and p[3:].isdigit() for p in Path(resolved).parts)
-def inspect_tree(tree):
+def inspect_tree(tree, *, live=False):
+    protection = identify_protection(
+        tree, live=live
+    )
+
+    if not protection.allowed:
+        raise RuntimeError(
+            "Inventaire bloqué : "
+            + "; ".join(protection.blockers)
+        )
+
     disks=[]
     for n in tree.get("blockdevices", []):
         if n.get("type") != "disk": continue
+
+        if protection.protects(n.get("maj:min")):
+            continue
+
         all_nodes=list(flatten(n))
         name=n.get("kname") or ""
         usb=is_usb(n)
@@ -73,9 +88,38 @@ def inspect_tree(tree):
         disks.append(Disk(str(n.get("path")), clean(n.get("vendor")), clean(n.get("model")), clean(n.get("serial")), int(n.get("size") or 0),kind,clean(n.get("tran")),str(n.get("maj:min") or ""),"; ".join(dict.fromkeys(reasons)),hints))
     return disks
 
+def live_environment():
+    """Detect live-boot without modifying the system."""
+    cmdline = Path("/proc/cmdline").read_text(
+        encoding="utf-8"
+    )
+    return "boot=live" in cmdline.split()
+
+
 def discover():
-    raw=json.loads(run("lsblk","--json","--bytes","-o","PATH,KNAME,TYPE,SIZE,VENDOR,MODEL,SERIAL,TRAN,ROTA,RO,RM,MOUNTPOINTS,MAJ:MIN,FSTYPE"))
-    return inspect_tree(raw)
+    raw = json.loads(run(
+        "lsblk",
+        "--json",
+        "--bytes",
+        "--tree",
+        "-o",
+        "PATH,KNAME,TYPE,SIZE,VENDOR,MODEL,"
+        "SERIAL,TRAN,ROTA,RO,RM,MOUNTPOINTS,"
+        "MAJ:MIN,FSTYPE,LABEL,PARTLABEL",
+    ))
+
+    return inspect_tree(
+        raw,
+        live=live_environment(),
+    )
+
+
+def visible_fixtures():
+    """Keep the protected boot fixture out of the GUI."""
+    return [
+        disk for disk in fixtures()
+        if disk.path != "/dev/demo-usb"
+    ]
 def fixtures():
     return [Disk("/dev/demo0","Samsung","SSD 980 PRO","DEMO-NVME-01",10**12,"NVMe","nvme","0:1",hints="vfat; ntfs"),
             Disk("/dev/demo1","Seagate","BarraCuda","DEMO-HDD-02",2*10**12,"HDD","sata","0:2",hints="ext4"),

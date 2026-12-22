@@ -5,7 +5,7 @@ apt-get update
 apt-get install -y --no-install-recommends live-build ca-certificates xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin isolinux syslinux-common
 mkdir -p /build
 cd /build
-lb config --mode debian --distribution trixie --architectures amd64 --binary-images iso-hybrid --bootloaders "syslinux grub-efi" --uefi-secure-boot enable --archive-areas "main contrib non-free-firmware" --debian-installer none --apt-recommends true --bootappend-live "boot=live components username=vanwa locales=fr_FR.UTF-8 keyboard-layouts=fr"
+lb config --mode debian --distribution trixie --architectures amd64 --binary-images iso-hybrid --iso-volume VANWA --bootloaders "syslinux grub-efi" --uefi-secure-boot enable --archive-areas "main contrib non-free-firmware" --debian-installer none --apt-recommends true --bootappend-live "boot=live components username=vanwa locales=fr_FR.UTF-8 keyboard-layouts=fr"
 mkdir -p config/package-lists config/includes.chroot/opt/vanwa config/includes.chroot/etc/systemd/system config/includes.chroot/usr/local/bin config/includes.chroot/etc/xdg/openbox config/hooks/live
 cat > config/package-lists/desktop.list.chroot <<'EOF'
 linux-image-amd64

@@ -1,0 +1,300 @@
+"""Versioned multisupport intervention recap."""
+
+import json
+import re
+import uuid
+
+from datetime import datetime
+from identity import ERASER_NAME, VERSION
+
+SCHEMA_VERSION = 1
+
+RESULTS = frozenset({
+    "SIMULATION",
+    "ÉCHEC",
+    "ANNULATION",
+})
+
+REPORT_ID = re.compile(
+    r"VANWA-[0-9]{8}-[0-9A-F]{32}"
+)
+
+RECAP_ID = re.compile(
+    r"VANWA-RECAP-[0-9]{8}-[0-9A-F]{32}"
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def parse_date(value):
+    require(isinstance(value, str), "Date invalide")
+    parsed = datetime.fromisoformat(value)
+    require(
+        parsed.utcoffset() is not None,
+        "Fuseau horaire obligatoire",
+    )
+    return parsed
+
+
+def compute_counts(supports):
+    return {
+        "total": len(supports),
+        "total_capacity_bytes": sum(
+            s["capacity_bytes"] for s in supports
+        ),
+        "technical_success": sum(
+            s["technical_result"] == "SIMULATION"
+            for s in supports
+        ),
+        "technical_failure": sum(
+            s["technical_result"] == "ÉCHEC"
+            for s in supports
+        ),
+        "cancelled": sum(
+            s["technical_result"] == "ANNULATION"
+            for s in supports
+        ),
+        "exported": sum(
+            s["exported"] for s in supports
+        ),
+        "export_failed": sum(
+            not s["exported"] for s in supports
+        ),
+        "successful": sum(
+            s["technical_result"] == "SIMULATION"
+            and s["exported"]
+            for s in supports
+        ),
+    }
+
+
+def create_recap(
+    supports,
+    start,
+    end,
+    client="",
+    technician="",
+):
+    supports = [dict(s) for s in supports]
+
+    recap = {
+        "schema_version": SCHEMA_VERSION,
+        "document_type": "disk_erasure_recap",
+        "recap_id": (
+            f"VANWA-RECAP-{start:%Y%m%d}-"
+            f"{uuid.uuid4().hex.upper()}"
+        ),
+        "engine": {
+            "name": ERASER_NAME,
+            "version": VERSION,
+        },
+        "simulation": True,
+        "physical_verified": False,
+        "intervention": {
+            "client": str(client or "").strip(),
+            "technician": str(technician or "").strip(),
+        },
+        "operation": {
+            "started_at": start.isoformat(),
+            "ended_at": end.isoformat(),
+            "duration_seconds": (
+                end - start
+            ).total_seconds(),
+        },
+        "supports": supports,
+        "counts": compute_counts(supports),
+    }
+
+    return validate_recap(recap)
+
+
+def validate_recap(recap):
+    require(isinstance(recap, dict), "Récapitulatif invalide")
+
+    try:
+        require(
+            type(recap["schema_version"]) is int
+            and recap["schema_version"] == SCHEMA_VERSION,
+            "Version de schéma incompatible",
+        )
+        require(
+            recap["document_type"] == "disk_erasure_recap",
+            "Type de document invalide",
+        )
+        require(
+            isinstance(recap["recap_id"], str)
+            and RECAP_ID.fullmatch(recap["recap_id"]),
+            "Identifiant récapitulatif invalide",
+        )
+        require(
+            recap["simulation"] is True,
+            "Rapport physique interdit",
+        )
+        require(
+            recap["physical_verified"] is False,
+            "Vérification physique interdite",
+        )
+
+        engine = recap["engine"]
+
+        require(
+            engine["name"] == ERASER_NAME,
+            "Moteur inconnu",
+        )
+        require(
+            isinstance(engine["version"], str)
+            and bool(engine["version"].strip()),
+            "Version moteur invalide",
+        )
+
+        intervention = recap["intervention"]
+
+        for field in ("client", "technician"):
+            require(
+                isinstance(intervention[field], str),
+                "Intervention invalide",
+            )
+
+        operation = recap["operation"]
+        start = parse_date(operation["started_at"])
+        end = parse_date(operation["ended_at"])
+
+        duration = operation["duration_seconds"]
+
+        require(
+            type(duration) in (int, float)
+            and duration >= 0
+            and duration == (end - start).total_seconds(),
+            "Durée incohérente",
+        )
+
+        supports = recap["supports"]
+
+        require(
+            isinstance(supports, list)
+            and len(supports) >= 2,
+            "Deux supports minimum",
+        )
+
+        references = set()
+        primary_count = 0
+
+        for support in supports:
+            require(
+                isinstance(support, dict),
+                "Support invalide",
+            )
+
+            for field in (
+                "manufacturer",
+                "model",
+                "serial",
+                "technology",
+                "transport",
+                "method",
+                "technical_detail",
+            ):
+                require(
+                    isinstance(support[field], str)
+                    and bool(support[field].strip()),
+                    f"Champ support invalide : {field}",
+                )
+
+            require(
+                type(support["capacity_bytes"]) is int
+                and support["capacity_bytes"] > 0,
+                "Capacité invalide",
+            )
+            require(
+                type(support["system_disk"]) is bool,
+                "Identification système invalide",
+            )
+
+            primary_count += support["system_disk"]
+
+            require(
+                support["technical_result"] in RESULTS,
+                "Résultat technique invalide",
+            )
+            require(
+                type(support["exported"]) is bool,
+                "État export invalide",
+            )
+            require(
+                isinstance(support["export_error"], str),
+                "Erreur export invalide",
+            )
+
+            reference = support["report_id"]
+
+            if support["exported"]:
+                require(
+                    isinstance(reference, str)
+                    and REPORT_ID.fullmatch(reference),
+                    "Référence individuelle invalide",
+                )
+                require(
+                    reference not in references,
+                    "Référence individuelle dupliquée",
+                )
+                require(
+                    support["export_error"] == "",
+                    "Export incohérent",
+                )
+                references.add(reference)
+
+            else:
+                require(
+                    reference is None,
+                    "Référence export non disponible",
+                )
+                require(
+                    bool(support["export_error"].strip()),
+                    "Erreur export non renseignée",
+                )
+
+        require(
+            primary_count <= 1,
+            "Plusieurs disques système",
+        )
+
+        expected = compute_counts(supports)
+        counts = recap["counts"]
+
+        require(
+            isinstance(counts, dict)
+            and counts.keys() == expected.keys(),
+            "Compteurs invalides",
+        )
+
+        for key, value in expected.items():
+            require(
+                type(counts[key]) is int
+                and counts[key] == value,
+                f"Compteur incohérent : {key}",
+            )
+
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            "Structure récapitulative invalide"
+        ) from exc
+
+    return recap
+
+
+def serialize_recap(recap):
+    validate_recap(recap)
+
+    return json.dumps(
+        recap,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False,
+    ) + "\n"
+
+
+def deserialize_recap(text):
+    return validate_recap(json.loads(text))

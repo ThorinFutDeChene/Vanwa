@@ -153,5 +153,56 @@ class BatchControlTests(unittest.TestCase):
         self.assertIn("supervision validee", detail)
 
 
+class FinalizationLockTests(unittest.TestCase):
+
+    def setUp(self):
+        self.control = BatchControl()
+
+    def test_initially_not_finalizing(self):
+        self.assertFalse(self.control.finalizing())
+
+    def test_begin_finalization(self):
+        self.control.begin_finalization()
+        self.assertTrue(self.control.finalizing())
+
+    def test_cancel_before_finalization(self):
+        self.assertTrue(self.control.request_cancel())
+        self.assertTrue(self.control.cancelled())
+
+    def test_cancel_after_finalization_rejected(self):
+        self.control.begin_finalization()
+        self.assertFalse(self.control.request_cancel())
+        self.assertFalse(self.control.cancelled())
+
+    def test_existing_cancellation_preserved(self):
+        self.control.request_cancel()
+        self.control.begin_finalization()
+        self.assertTrue(self.control.cancelled())
+
+    def test_reset_unlocks_finalization(self):
+        self.control.begin_finalization()
+        self.control.reset()
+        self.assertFalse(self.control.finalizing())
+        self.assertTrue(self.control.request_cancel())
+
+    def test_repeated_finalization(self):
+        self.control.begin_finalization()
+        self.control.begin_finalization()
+        self.assertTrue(self.control.finalizing())
+
+    def test_threaded_cancel_rejected(self):
+        self.control.begin_finalization()
+        results = []
+        thread = Thread(
+            target=lambda: results.append(
+                self.control.request_cancel()
+            )
+        )
+        thread.start()
+        thread.join()
+        self.assertEqual(results, [False])
+        self.assertFalse(self.control.cancelled())
+
+
 if __name__ == "__main__":
     unittest.main()

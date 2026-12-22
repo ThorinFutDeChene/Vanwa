@@ -68,6 +68,9 @@ def execute_recipe(
             "; ".join(decision.blockers)
         )
 
+    from execution_guard import authorize_execution
+    authorize_execution(disk)
+
     if disk.kind == "HDD":
         return hdd_recipe(
             disk, progress, cancelled

@@ -4,12 +4,25 @@ from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageOps, ImageTk, ImageDraw
 from pathlib import Path
 import argparse, threading, queue, subprocess
-from core import VERSION, fixtures, discover, pc_info, now, simulated, hdd_recipe
-from certificates import generate, summary, validate_destination
+from core import VERSION, fixtures, discover, pc_info, now, simulated, hdd_recipe, visible_fixtures, live_environment
+from certificates import validate_destination
+from recap_bridge import record_recap
+from intervention_result import InterventionResult, pending_percent
+from operation_report import OperationReport, record_operation
+from history_view import HistoryView
 from identity import ERASER_NAME, CHECKPOINT
+from computer_identity import (
+    capture_identity,
+    identity_for_support,
+)
 from recipe_bridge import execute_recipe, method_label, recipe_decision
 from batch_progress import BatchProgress
 from batch_control import BatchControl
+from progress_clock import ProgressClock
+from shutdown_control import (
+    shutdown_message,
+    request_poweroff,
+)
 
 BG="#171B22"; PANEL="#222831"; FG="#F2F1EE"; MUTED="#ACB3BE"; COPPER="#C47A2C"
 LOGO=Path(__file__).parent/"assets/thorinux_logo.png"
@@ -33,11 +46,32 @@ def radial_image(original, percent, size, angle=0):
     return Image.composite(color,gray,mask)
 
 class App:
-    def __init__(self, root, inventory, output):
-        self.root=root; self.output=Path(output); self.inventory=inventory
+    def __init__(
+        self, root, inventory, output,
+        live_shutdown=False,
+    ):
+        self.root = root
+        self.output = Path(output)
+
+        # Une détection impossible ne doit jamais autoriser
+        # le retour vers les supports fictifs.
+        try:
+            self.live_mode = live_environment()
+        except OSError:
+            self.live_mode = True
+
+        self.live_mode = self.live_mode or live_shutdown
+        self.inventory = bool(inventory or self.live_mode)
         self.logo=Image.open(LOGO).convert("RGBA"); self.events=queue.Queue(); self.running=False
         root.title(f"{ERASER_NAME} | v{VERSION} — {CHECKPOINT}"); root.geometry("1000x720"); root.minsize(800,600); root.configure(bg=BG)
         self.batch_control = BatchControl()
+        self.live_shutdown = live_shutdown
+        self.last_operation_records = ()
+        self.summary_failed = False
+        self.shutdown_pending = False
+        self.progress_clock = ProgressClock()
+        self.estimate_allowed = False
+        self.clock_job = None
         self.animation_angle = 0
         self.animation_job = None
         self.progress_value = 0
@@ -66,9 +100,18 @@ class App:
     def clear(self):
         for w in self.body.winfo_children(): w.destroy()
     def home(self):
+        if App.documents_pending(self):
+            return
+
+        self.last_intervention_result = None
+        self.document_recovery = None
+        self.final_actions = None
+        self.last_operation_records = ()
+        self.summary_failed = False
+        self.shutdown_pending = False
         self.clear()
         self.label(self.body,"Périphériques détectés",16,FG,True).pack(anchor="w",pady=6)
-        try: self.disks=discover() if self.inventory else fixtures()
+        try: self.disks=discover() if self.inventory else visible_fixtures()
         except Exception as e:
             self.disks=[]; messagebox.showerror("Inventaire",str(e))
         columns=("model","type","cap","serial","status","method")
@@ -83,23 +126,32 @@ class App:
         self.label(line,"Client").pack(side="left"); self.client=tk.Entry(line,width=19); self.client.pack(side="left",padx=6)
         self.label(line,"Technicien").pack(side="left"); self.tech=tk.Entry(line,width=19); self.tech.pack(side="left",padx=6)
         self.label(self.body,"Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
-        self.label(self.body,"Clé USB de démarrage protégée • Certificats PDF uniquement",11,"#74C69D").pack(anchor="w",pady=4)
+        self.label(self.body,"Support Vanwa exclu de l’inventaire • Rapports techniques JSON",11,"#74C69D").pack(anchor="w",pady=4)
         actions=tk.Frame(self.body,bg=BG); actions.pack(fill="x",pady=8)
         self.button(actions,"Actualiser",self.home).pack(side="left")
-        self.button(actions,"Inventaire réel" if not self.inventory else "Disques fictifs",self.toggle_inventory).pack(side="left",padx=4)
+        if not self.live_mode:
+            self.button(
+                actions,
+                "Inventaire réel" if not self.inventory
+                else "Disques fictifs",
+                self.toggle_inventory,
+            ).pack(side="left", padx=4)
         self.button(actions,"Historique des certificats",self.history).pack(side="left",padx=8)
         self.button(actions,"LANCER LA SIMULATION",self.confirm,True).pack(side="right")
     def toggle_inventory(self):
-        self.inventory=not self.inventory; self.home()
+        if self.live_mode:
+            self.inventory = True
+            return
+
+        self.inventory = not self.inventory
+        self.home()
     def history(self):
-        self.clear(); self.label(self.body,"Historique des certificats",17,FG,True).pack(anchor="w")
-        files=sorted(self.output.glob("*/*.pdf"),reverse=True)
-        box=tk.Listbox(self.body,bg=PANEL,fg=FG,font=("DejaVu Sans",11));box.pack(fill="both",expand=True,pady=10)
-        for f in files: box.insert("end",str(f.relative_to(self.output)))
-        def open_pdf():
-            if box.curselection(): subprocess.Popen(["xdg-open",str(files[box.curselection()[0]])])
-        self.button(self.body,"Ouvrir le PDF sélectionné",open_pdf).pack(side="right")
-        self.button(self.body,"Retour",self.home).pack(side="left")
+        if self.running or self.shutdown_pending:
+            return
+
+        self.clear()
+        self.history_view = HistoryView(self)
+
     def confirm(self):
         ds=[self.disks[int(x)] for x in self.tree.selection()]
         if not ds: return messagebox.showwarning("Sélection","Sélectionne au moins un support.")
@@ -109,54 +161,37 @@ class App:
         if not messagebox.askyesno("Confirmation 1/2","Simuler le traitement de :\n"+"\n".join(f"{d.model} — {d.serial}\n{method_label(d)}" for d in ds)): return
         primaries={}
         for d in ds:
+            if any(primaries.values()):
+                primaries[d.path] = False
+                continue
             primaries[d.path]=messagebox.askyesno("Identification du disque système",f"{d.model} ({d.serial})\nSignatures : {d.hints or 'non disponibles'}\n\nCe support est-il le disque système principal ?")
-        if not messagebox.askyesno("Confirmation 2/2","Lancer la simulation et créer des rapports PDF explicitement marqués NON VALABLES ?"): return
+        if not messagebox.askyesno("Confirmation 2/2","Lancer la simulation et enregistrer les rapports techniques JSON ? Aucun effacement physique ne sera effectué."): return
         client,tech=self.client.get(),self.tech.get()
+        self.last_operation_records = ()
+        self.summary_failed = False
+        self.shutdown_pending = False
         self.clear(); self.running=True
         self.status=self.label(self.body,"EFFACEMENT SIMULÉ EN COURS",17,FG,True);self.status.pack(pady=5)
         self.radial=tk.Label(self.body,bg=BG);self.radial.pack()
         self.pct=self.label(self.body,"0 %",27,COPPER,True);self.pct.pack()
-        self.detail=self.label(self.body,"Préparation…",12);self.detail.pack(pady=7)
-        self.report=self.label(self.body,"",10,MUTED);self.report.pack()
-        self.batch_table = ttk.Treeview(
+        self.detail = self.label(
+            self.body, "Préparation…", 12
+        )
+        self.detail.configure(justify="center")
+        self.detail.pack(pady=10)
+        self.report = self.label(
             self.body,
-            columns=("support", "method", "progress", "state"),
-            show="headings",
-            height=min(4, len(ds)),
-            selectmode="none",
+            f"{len(ds)} support(s) sélectionné(s)",
+            11,
+            MUTED,
         )
+        self.report.pack(pady=5)
 
-        for col, title, width in (
-            ("support", "Support", 180),
-            ("method", "Méthode simulée", 280),
-            ("progress", "Progression", 120),
-            ("state", "État", 120),
-        ):
-            self.batch_table.heading(col, text=title)
-            self.batch_table.column(col, width=width)
-
-        self.batch_table.tag_configure(
-            "success", foreground="#74C69D"
+        self.clock_label = self.label(
+            self.body, "", 12, MUTED
         )
-        self.batch_table.tag_configure(
-            "failure", foreground="#F07878"
-        )
-        self.batch_table.tag_configure(
-            "active", foreground=COPPER
-        )
-
-        for d in ds:
-            self.batch_table.insert(
-                "", "end", iid=d.path,
-                values=(
-                    d.model,
-                    method_label(d),
-                    "0 %",
-                    "En attente",
-                ),
-            )
-
-        self.batch_table.pack(fill="x", pady=6)
+        self.clock_label.configure(justify="center")
+        self.clock_label.pack(pady=6)
         self.batch_control.reset()
 
         self.cancel_button = ttk.Button(
@@ -167,8 +202,33 @@ class App:
 
         self.cancel_button.pack(pady=5)
 
+        self.progress_clock.start()
+
+        # Only a single HDD has a sufficiently homogeneous
+        # simulated write/read workload for this estimate.
+        self.estimate_allowed = (
+            len(ds) == 1 and ds[0].kind == "HDD"
+        )
+
+        self.refresh_clock()
         self.update(0, "Préparation")
         threading.Thread(target=self.worker,args=(ds,primaries,client,tech),daemon=True).start()
+    def refresh_clock(self):
+        self.clock_job = None
+
+        if not self.running:
+            return
+
+        self.clock_label.configure(
+            text=self.progress_clock.display(
+                self.estimate_allowed
+            )
+        )
+
+        self.clock_job = self.root.after(
+            1000, self.refresh_clock
+        )
+
     def stop_animation(self):
         if self.animation_job is not None:
             self.root.after_cancel(self.animation_job)
@@ -176,7 +236,7 @@ class App:
 
     def render_progress(self):
         size = max(
-            160, min(290, self.root.winfo_height()-510)
+            160, min(320, self.root.winfo_height()-440)
         )
 
         self.rendered = ImageTk.PhotoImage(
@@ -218,7 +278,7 @@ class App:
             self.animate_progress()
         else:
             self.pct.configure(
-                text=f"{p:.0f} %",
+                text=f"{int(p)} %",
                 font=("Orbitron", 27, "bold"),
             )
             self.render_progress()
@@ -229,7 +289,10 @@ class App:
         if not self.running:
             return
 
-        if self.batch_control.cancelled():
+        if (
+            self.batch_control.cancelled()
+            or self.batch_control.finalizing()
+        ):
             return
 
         if not messagebox.askyesno(
@@ -240,150 +303,201 @@ class App:
         ):
             return
 
-        self.batch_control.request_cancel()
+        if not self.running:
+            return
+
+        if not self.batch_control.request_cancel():
+            return
 
         self.cancel_button.configure(
             text="Interruption demandée...",
             state="disabled",
         )
 
-    def update_batch(self, snapshot):
-        labels = {
-            "EN ATTENTE": "En attente",
-            "EN COURS": "En cours",
-            "TERMINE": "Terminé",
-            "ECHEC": "Échec",
-            "ANNULE": "Annulé",
-        }
-
-        tags = {
-            "TERMINE": "success",
-            "ECHEC": "failure",
-            "ANNULE": "failure",
-            "EN COURS": "active",
-        }
-
-        for path, percent, state in snapshot:
-            values = list(
-                self.batch_table.item(path, "values")
-            )
-
-            values[2] = (
-                "Indéterminée"
-                if percent is None
-                else f"{percent:.0f} %"
-            )
-            values[3] = labels[state]
-
-            self.batch_table.item(
-                path,
-                values=values,
-                tags=(tags.get(state, ""),),
-            )
-
     def worker(self, ds, primaries, client, tech):
+        from document_recovery import DocumentRecovery
+
+        self.document_recovery = None
+        from storage_guard import StorageGuard
+
         records = []
-        batch = BatchProgress(ds)
+        selected = ()
+        recap_path = None
+        recap_error = ""
 
-        def publish(message):
-            self.events.put((
-                "batch",
-                (
-                    batch.global_percent,
-                    message,
-                    batch.snapshot(),
+        try:
+            selected = tuple(ds)
+            ds = selected
+            storage_guard = StorageGuard.capture(
+                self.output
+            )
+            intervention_start = now()
+
+            self.document_recovery = DocumentRecovery(
+                storage_guard, primaries,
+                intervention_start, intervention_start,
+                client, tech,
+            )
+
+            batch = BatchProgress(ds)
+
+            computer_snapshot = capture_identity(
+                self.inventory,
+                primaries,
+            )
+
+            def publish(message):
+                self.events.put((
+                    "batch",
+                    (
+                        pending_percent(batch.global_percent),
+                        message,
+                        batch.snapshot(),
+                    ),
+                ))
+
+            for index, d in enumerate(ds, start=1):
+                storage_guard.check()
+                start = now()
+                result = "SIMULATION"
+                detail = ""
+                path = None
+
+                def progress(p, phase):
+                    batch.update(d.path, p)
+
+                    publish(
+                        f"Support {index}/{len(ds)} — {d.model}\n"
+                        f"{method_label(d)}\n"
+                        f"{phase}"
+                    )
+
+                try:
+                    self.batch_control.checkpoint()
+
+                    self.batch_control.checkpoint()
+
+                    storage_guard.check()
+                    validate_destination(self.output)
+                    storage_guard.check()
+
+                    detail = execute_recipe(
+                        d, progress,
+                        cancelled=self.batch_control.cancelled,
+                        indeterminate=(d.kind == "NVMe"),
+                    )
+
+                except InterruptedError as exc:
+                    result = "ANNULATION"
+                    detail = str(exc)
+
+                except Exception as exc:
+                    result = "ÉCHEC"
+                    detail = str(exc)
+
+                end = now()
+
+                try:
+                    outcome = record_operation(
+                        self.output,
+                        d,
+                        primaries[d.path],
+                        computer_snapshot,
+                        start,
+                        end,
+                        result,
+                        detail,
+                        client,
+                        tech,
+                        storage_guard=storage_guard,
+                    )
+
+                except Exception as exc:
+                    outcome = OperationReport(
+                        technical_result=result,
+                        technical_detail=detail,
+                        method=method_label(d),
+                        export_error=f"{type(exc).__name__}: {exc}",
+                    )
+
+                records.append((d, outcome))
+                batch.finish(d.path, outcome.batch_state)
+
+                message = (
+                    f"{d.model} · {outcome.display_result}"
+                    f" · {outcome.technical_detail}"
+                )
+
+                if outcome.export_error:
+                    message += (
+                        f" · Export : {outcome.export_error}"
+                    )
+
+                publish(message)
+
+                storage_guard.check()
+
+            self.batch_control.begin_finalization()
+            self.events.put(("finalizing", None))
+
+            if len(records) > 1:
+                publish("Finalisation — enregistrement du récapitulatif")
+
+                try:
+                    storage_guard.check()
+
+                    self.document_recovery.end = now()
+
+                    if getattr(self, "root", None) is not None:
+                        recap_path = self.document_recovery.save_recap(
+                            records
+                        )
+                    else:
+                        recap_path = record_recap(
+                            self.output,
+                            records,
+                            primaries,
+                            intervention_start,
+                            self.document_recovery.end,
+                            client,
+                            tech,
+                        )
+
+                except Exception as exc:
+                    recap_error = f"{type(exc).__name__}: {exc}"
+
+            final_result = InterventionResult(
+                records,
+                recap_path=recap_path,
+                recap_error=recap_error,
+            )
+
+        except Exception as exc:
+            self.batch_control.begin_finalization()
+
+            processed_paths = {
+                disk.path for disk, _ in records
+            }
+
+            unresolved = tuple(
+                disk for disk in selected
+                if disk.path not in processed_paths
+            )
+
+            final_result = InterventionResult(
+                records,
+                recap_path=recap_path,
+                recap_error=recap_error,
+                internal_error=(
+                    f"{type(exc).__name__}: {exc}"
                 ),
-            ))
-
-        for d in ds:
-            start = now()
-            result = "SIMULATION"
-            detail = ""
-            path = None
-
-            def progress(p, phase):
-                batch.update(d.path, p)
-
-                local = (
-                    "Progression indéterminée"
-                    if p is None
-                    else f"{min(p, 99):.0f} %"
-                )
-
-                publish(
-                    f"{d.model} · {d.serial}\n"
-                    f"{phase} · {local} · "
-                    f"{str(now()-start).split('.')[0]}"
-                )
-
-            try:
-                self.batch_control.checkpoint()
-
-                validate_destination(self.output)
-
-                self.batch_control.checkpoint()
-
-                detail = execute_recipe(
-                    d, progress,
-                    cancelled=self.batch_control.cancelled,
-                    indeterminate=(d.kind == "NVMe"),
-                )
-
-            except InterruptedError as exc:
-                result = "ANNULATION"
-                detail = str(exc)
-
-            except Exception as exc:
-                result = "ÉCHEC"
-                detail = str(exc)
-
-            try:
-                pc = (
-                    pc_info() if self.inventory else {
-                        "Marque": "Lenovo (fictif)",
-                        "Modèle": "ThinkPad (fictif)",
-                        "N° de série": "DEMO-PC",
-                    }
-                )
-
-                path = generate(
-                    self.output,
-                    d,
-                    primaries[d.path],
-                    pc,
-                    start,
-                    now(),
-                    result,
-                    detail,
-                    True,
-                    client,
-                    tech,
-                )
-
-            except Exception as exc:
-                result = "ÉCHEC EXPORT"
-                detail = str(exc)
-
-            state = (
-                "TERMINE" if result == "SIMULATION"
-                else "ANNULE" if result == "ANNULATION"
-                else "ECHEC"
+                unresolved=unresolved,
             )
 
-            batch.finish(d.path, state)
-            records.append((d, result, path))
+        if self.document_recovery is not None:
+            self.document_recovery.end = now()
 
-            publish(
-                f"{d.model} · {result} · {detail}"
-            )
-
-        if len(records) > 1:
-            try:
-                summary(self.output, records)
-            except Exception as exc:
-                self.events.put(("warning", str(exc)))
-
-        self.events.put(("done", records))
+        self.events.put(("done", final_result))
 
     def poll(self):
         try:
@@ -393,8 +507,8 @@ class App:
                     self.update(*v)
                 elif k=="batch":
                     percent, message, snapshot = v
+                    self.progress_clock.update(percent)
                     self.update(percent, message)
-                    self.update_batch(snapshot)
 
                     failed = any(
                         state in ("ECHEC", "ANNULE")
@@ -406,23 +520,366 @@ class App:
                             "#F07878" if failed else COPPER
                         )
                     )
-                elif k=="warning": messagebox.showerror("Export",v)
+                elif k=="finalizing":
+                    self.estimate_allowed = False
+                    self.cancel_button.configure(state="disabled")
+                    self.cancel_button.pack_forget()
+                    self.status.configure(text="FINALISATION")
+                    self.clock_label.configure(
+                        text=self.progress_clock.display(False)
+                    )
                 elif k=="done":
-                    self.running=False
+                    result = v
+                    self.last_intervention_result = result
+                    self.summary_failed = (
+                        result.recap_failed
+                        or bool(result.internal_error)
+                    )
+                    self.last_operation_records = result.records
+                    self.running = False
+                    self.progress_clock.update(result.final_percent)
+                    self.update(
+                        result.final_percent,
+                        "Finalisation terminée"
+                        if result.successful
+                        else "Finalisation avec anomalies",
+                    )
+                    self.progress_clock.stop()
+
+                    if self.clock_job is not None:
+                        self.root.after_cancel(self.clock_job)
+                        self.clock_job = None
+
+                    self.clock_label.configure(
+                        text=self.progress_clock.display()
+                    )
+
                     self.stop_animation()
 
                     if hasattr(self, "cancel_button"):
                         self.cancel_button.configure(
                             state="disabled"
                         )
-                    good=all(r=="SIMULATION" and p for _,r,p in v)
-                    self.status.configure(text="SIMULATION TERMINÉE" if good else "SIMULATION AVEC ANOMALIES",fg="#74C69D" if good else "#F07878")
-                    self.report.configure(text=f"Rapports : {sum(p is not None for _,_,p in v)}/{len(v)} — {self.output}")
-                    self.button(self.body,"Historique des certificats",self.history).pack(pady=6)
-                    self.button(self.body,"Retour",self.home).pack()
+                        self.cancel_button.pack_forget()
+                    good = result.successful
+
+                    labels = {
+                        "SUCCESS": "SIMULATION TERMINÉE",
+                        "INTERNAL_ERROR": "ERREUR INTERNE",
+                        "FAILED": "SIMULATION AVEC ANOMALIES",
+                        "EXPORT_FAILED": "ERREUR D'ENREGISTREMENT",
+                        "CANCELLED": "SIMULATION ANNULÉE",
+                    }
+
+                    color = (
+                        "#74C69D" if good
+                        else COPPER if result.status == "CANCELLED"
+                        else "#F07878"
+                    )
+
+                    self.status.configure(
+                        text=labels[result.status],
+                        fg=color,
+                    )
+
+                    report_text = (
+                        f"Rapports enregistrés : "
+                        f"{result.exported}/{result.total}"
+                    )
+
+                    if result.recap_required:
+                        report_text += (
+                            " · Récapitulatif enregistré"
+                            if result.recap_exported
+                            else " · Récapitulatif non enregistré"
+                        )
+
+                    self.report.configure(text=report_text)
+
+                    successful = result.successful_supports
+                    failed = result.technical_failure
+                    cancelled = result.cancelled
+                    export_failed = result.export_failed
+
+                    lines = [
+                        f"{result.total} support(s) pris en charge",
+                        f"{successful} simulation(s) réussie(s)",
+                    ]
+
+                    if result.internal_error:
+                        lines.append(
+                            "Intervention interrompue : erreur interne"
+                        )
+
+                    if result.unresolved_count:
+                        lines.append(
+                            f"{result.unresolved_count} support(s) "
+                            "sans résultat confirmé"
+                        )
+
+                        lines.extend(
+                            f"  — {disk.model} ({disk.serial})"
+                            for disk in result.unresolved
+                        )
+
+                    if failed:
+                        lines.append(
+                            f"{failed} échec(s) technique(s)"
+                        )
+
+                    if cancelled:
+                        lines.append(
+                            f"{cancelled} annulation(s)"
+                        )
+
+                    if export_failed:
+                        lines.append(
+                            f"{export_failed} erreur(s) d'enregistrement"
+                        )
+
+                    if result.recap_failed:
+                        lines.append(
+                            "Échec d'enregistrement du récapitulatif"
+                        )
+
+                    self.detail.configure(
+                        text="\n".join(lines),
+                        foreground=color,
+                    )
+
+                    errors = [
+                        f"{disk.model} ({disk.serial}) : "
+                        f"{outcome.display_result} — "
+                        f"{outcome.export_error}"
+                        for disk, outcome in result.records
+                        if not outcome.exported
+                    ]
+
+                    if result.recap_failed:
+                        errors.append(
+                            "Récapitulatif : " + result.recap_error
+                        )
+
+                    previous_actions = getattr(
+                        self, "final_actions", None
+                    )
+
+                    if previous_actions is not None:
+                        previous_actions.destroy()
+
+                    final_actions = tk.Frame(
+                        self.body, bg=BG
+                    )
+
+                    self.final_actions = final_actions
+                    final_actions.pack(pady=5)
+
+                    self.return_button = self.button(
+                        final_actions, "Retour", self.home
+                    )
+                    self.return_button.pack(
+                        side="left", padx=5
+                    )
+
+                    self.shutdown_button = self.button(
+                        final_actions,
+                        "Éteindre l'ordinateur",
+                        self.shutdown,
+                        True,
+                    )
+                    self.shutdown_button.pack(
+                        side="left", padx=5
+                    )
+
+                    from document_recovery import recovery_required
+
+                    if recovery_required(result):
+                        self.button(
+                            final_actions,
+                            "Reexporter les rapports",
+                            self.retry_documents,
+                        ).pack(side="left", padx=5)
+
+                        self.return_button.configure(
+                            state="disabled"
+                        )
+
+                        self.shutdown_button.configure(
+                            state="disabled"
+                        )
+
+                        self.button(
+                            final_actions,
+                            "Abandonner les exports",
+                            self.abandon_documents,
+                        ).pack(side="left", padx=5)
+
+                    recovery = getattr(
+                        self, "document_recovery", None
+                    )
+
+                    if recovery is not None:
+                        try:
+                            pending = recovery.pending_files()
+
+                            if pending:
+                                errors.append(
+                                    f"{len(pending)} fichier(s) "
+                                    "temporaire(s) detecte(s). "
+                                    "Aucune suppression automatique."
+                                )
+                        except Exception:
+                            pass
+
+                    if result.internal_error:
+                        self.shutdown_button.configure(
+                            state="disabled"
+                        )
+                        errors.insert(
+                            0,
+                            "Erreur interne : "
+                            + result.internal_error,
+                        )
+
+                    if errors:
+                        messagebox.showerror(
+                            "Intervention interrompue"
+                            if result.internal_error
+                            else "Rapports non enregistrés",
+                            "\n\n".join(errors),
+                        )
         except queue.Empty: pass
         self.root.after(70,self.poll)
+    def retry_documents(self):
+        if self.running:
+            return
+
+        recovery = getattr(self, "document_recovery", None)
+        result = getattr(self, "last_intervention_result", None)
+
+        if recovery is None or result is None:
+            messagebox.showerror(
+                "Recuperation",
+                "Contexte documentaire indisponible.",
+            )
+            return
+
+        try:
+            updated = recovery.retry(result)
+        except Exception as exc:
+            messagebox.showerror(
+                "Stockage indisponible",
+                str(exc),
+            )
+            return
+
+        self.events.put(("done", updated))
+
+    def abandon_documents(self):
+        if not messagebox.askyesno(
+            "Abandon definitif",
+            "Les rapports non exportes seront perdus. "
+            "Confirmer l'abandon ?",
+        ):
+            return
+
+        self.last_intervention_result = None
+        self.document_recovery = None
+        self.home()
+
+    def documents_pending(self):
+        from document_recovery import recovery_required
+
+        return recovery_required(
+            getattr(self, "last_intervention_result", None)
+        )
+
+    def shutdown(self):
+        if App.documents_pending(self):
+            return
+
+        if (
+            self.running
+            or self.shutdown_pending
+            or not self.last_operation_records
+        ):
+            return
+
+        self.shutdown_pending = True
+        accepted = False
+
+        self.shutdown_button.configure(state="disabled")
+        self.return_button.configure(state="disabled")
+
+        try:
+            message = shutdown_message(
+                self.last_operation_records,
+                self.summary_failed,
+            )
+
+            if not self.live_shutdown:
+                message += (
+                    "\n\nMode recette : "
+                    "aucune extinction réelle."
+                )
+
+            if not messagebox.askyesno(
+                "Extinction de l'ordinateur",
+                message,
+                icon="warning",
+                default="no",
+            ):
+                return
+
+            result = request_poweroff(
+                running=self.running,
+                records=self.last_operation_records,
+                requested=self.live_shutdown,
+                application=__file__,
+                output=self.output,
+            )
+
+            if result == "SIMULATED":
+                messagebox.showinfo(
+                    "Extinction simulée",
+                    "Demande d'extinction validée.\n"
+                    "L'ordinateur reste allumé "
+                    "en mode recette.",
+                )
+            else:
+                accepted = True
+                self.status.configure(
+                    text="EXTINCTION DEMANDÉE"
+                )
+
+        except Exception as exc:
+            messagebox.showerror(
+                "Extinction impossible",
+                str(exc),
+            )
+
+        finally:
+            if not accepted:
+                self.shutdown_pending = False
+                self.shutdown_button.configure(
+                    state="normal"
+                )
+                self.return_button.configure(
+                    state="normal"
+                )
+
     def close(self):
+        if App.documents_pending(self):
+            messagebox.showwarning(
+                "Rapports en attente",
+                "Reexporter ou abandonner explicitement "
+                "les documents avant de fermer Vanwa.",
+            )
+            return
+
+        if self.shutdown_pending:
+            return
+
         if self.running: messagebox.showwarning("Simulation","Attendre la génération des rapports.")
         else: self.root.destroy()
 
@@ -430,5 +887,17 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--inventory",action="store_true",help="Lire lsblk sans accès en écriture")
     parser.add_argument("--output",default=str(Path.home()/"Thorinux-Recette"/"certificat"))
+    parser.add_argument(
+        "--live-shutdown",
+        action="store_true",
+        help="Autoriser l'extinction en session Live",
+    )
     args=parser.parse_args()
-    root=tk.Tk();App(root,args.inventory,args.output);root.mainloop()
+    root = tk.Tk()
+    App(
+        root,
+        args.inventory,
+        args.output,
+        live_shutdown=args.live_shutdown,
+    )
+    root.mainloop()
