@@ -25,6 +25,15 @@ python3-tk
 python3-pil.imagetk
 python3-qrcode
 iproute2
+network-manager
+wpasupplicant
+dnsmasq-base
+usbmuxd
+libimobiledevice-utils
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
 python3-reportlab
 xarchiver
 evince
@@ -82,6 +91,7 @@ if dpkg-query -W -f='${Status}' ufw 2>/dev/null | grep -q 'install ok installed'
     echo 'UFW interdit dans Vanwa Live' >&2
     exit 1
 fi
+systemctl enable NetworkManager.service
 systemctl enable vanwa-data.service
 EOF
 chmod +x config/hooks/live/0100-vanwa.hook.chroot
