@@ -180,4 +180,10 @@ def hdd_recipe(disk, progress, cancelled=lambda: False):
             raise RuntimeError(result.detail)
         if result.written != size or result.verified != size:
             raise RuntimeError("Recette HDD incomplete")
-    return "Recette HDD : 32 Mio virtuels écrasés et relus intégralement ; aucun disque cible écrit"
+    return (
+        "Recette HDD : 32 Mio virtuels écrasés et relus intégralement ; aucun disque cible écrit"
+        f" ; mesures du fichier virtuel : {result.written} octets écrits, "
+        f"{result.verified} octets relus, durée {result.elapsed:.3f} s, "
+        f"erreurs écriture/synchronisation/lecture : "
+        f"{result.write_errors}/{result.sync_errors}/{result.verification_errors}"
+    )
