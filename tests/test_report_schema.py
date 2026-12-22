@@ -57,8 +57,34 @@ class ReportSchemaTests(unittest.TestCase):
 
     def test_schema_version(self):
         self.assertEqual(
-            self.report["schema_version"], 1
+            self.report["schema_version"], 2
         )
+
+    def test_legacy_v1_roundtrip(self):
+        self.report["schema_version"] = 1
+        del self.report["technical_metrics"]
+        self.assertEqual(deserialize_report(serialize_report(self.report)), self.report)
+
+    def test_v2_missing_metrics(self):
+        del self.report["technical_metrics"]
+        with self.assertRaises(ValueError):
+            validate_report(self.report)
+
+    def test_v2_no_fictitious_physical_measurement(self):
+        self.report["technical_metrics"]["bytes_erased"] = {
+            "status": "measured", "value": self.disk.size,
+        }
+        with self.assertRaises(ValueError):
+            validate_report(self.report)
+
+    def test_v2_unknown_not_zero(self):
+        self.assertEqual(self.report["technical_metrics"]["write_errors"],
+                         {"status": "unavailable", "value": None})
+
+    def test_v2_capacity_consistency(self):
+        self.report["technical_metrics"]["apparent_capacity_bytes"]["value"] += 1
+        with self.assertRaises(ValueError):
+            validate_report(self.report)
 
     def test_simulation(self):
         self.assertIs(
