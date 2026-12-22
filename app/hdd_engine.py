@@ -16,6 +16,10 @@ class HDDResult:
     state: str = "failed"
     detail: str = ""
 
+class HDDCancelled(Exception):
+    pass
+
+
 def run_hdd(stream, size, progress=lambda p, phase: None,
             cancelled=lambda: False, chunk=4*1024*1024):
     fd = stream.fileno()
@@ -34,7 +38,7 @@ def run_hdd(stream, size, progress=lambda p, phase: None,
         stream.seek(0)
         while result.written < size:
             if cancelled():
-                raise InterruptedError("Cancelled")
+                raise HDDCancelled("Cancelled")
             n = min(chunk, size-result.written)
             count = stream.write(zeros[:n])
             if type(count) is not int or not 0 < count <= n:
@@ -48,7 +52,7 @@ def run_hdd(stream, size, progress=lambda p, phase: None,
         stream.seek(0)
         while result.verified < size:
             if cancelled():
-                raise InterruptedError("Cancelled")
+                raise HDDCancelled("Cancelled")
             n = min(chunk, size-result.verified)
             data = stream.read(n)
             if data != zeros[:n]:
@@ -56,15 +60,23 @@ def run_hdd(stream, size, progress=lambda p, phase: None,
             result.verified += n
             progress(50+49*result.verified/size, "Verification")
         if cancelled():
-            raise InterruptedError("Cancelled")
+            raise HDDCancelled("Cancelled")
         if os.fstat(fd).st_size != size:
             raise OSError("Target capacity changed")
         result.state = "completed"
         result.detail = "Regular test file fully overwritten and read back"
         progress(100, "Termine")
-    except InterruptedError as exc:
+    except HDDCancelled as exc:
         result.state = "cancelled"
         result.detail = str(exc)
+        if phase == "write" and result.written:
+            try:
+                stream.flush()
+                os.fsync(fd)
+            except OSError as sync_exc:
+                result.sync_errors += 1
+                result.state = "failed"
+                result.detail += "; " + str(sync_exc)
     except Exception as exc:
         result.state = "failed"
         result.detail = str(exc)
