@@ -137,6 +137,27 @@ def build_sections(report):
         ),
     ))
 
+    if report["schema_version"] == 2:
+        labels = (
+            "UUID système", "Capacité apparente (octets)", "Capacité réelle (octets)",
+            "Algorithme PRNG", "Dernière passe", "Mode de vérification",
+            "Octets effacés", "Pourcentage effacé", "Passes demandées", "Passes réalisées",
+            "HPA présent", "Taille HPA (octets)", "DCO présent", "Taille DCO (octets)",
+            "Erreurs d'écriture", "Erreurs de synchronisation", "Erreurs de vérification",
+            "Débit moyen (octets/s)", "État final natif", "Code retour contrôleur",
+        )
+        from report_schema import TECHNICAL_FIELDS
+        statuses = {"unavailable": "Non disponible", "not_applicable": "Sans objet",
+                    "simulation": "Simulation", "measured": "Mesuré"}
+        rows = []
+        for key, label in zip(TECHNICAL_FIELDS, labels):
+            metric = report["technical_metrics"][key]
+            status = statuses[metric["status"]]
+            value = metric["value"]
+            rows.append((label, status if value is None else f"{value} — {status}"))
+        # Keep the existing section structure for legacy consumers.
+        sections[-1] = (sections[-1][0], sections[-1][1] + tuple(rows))
+
     return tuple(
         (
             title,
