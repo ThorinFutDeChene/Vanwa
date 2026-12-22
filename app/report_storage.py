@@ -60,6 +60,6 @@ def list_reports(root):
         root,
         lambda name: (
             name.startswith(("VANWA-", "TDE-"))
-            and not name.startswith("VANWA-RECAP-")
+            and not name.startswith(("VANWA-RECAP-", "VANWA-SIGN-"))
         ),
     )
