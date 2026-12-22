@@ -28,9 +28,9 @@ def parse_dco(output):
         raise ValueError("DCO indetermine")
     return int(match.group(1))
 
-def query(path, option):
+def query(fd, option):
     return subprocess.check_output(
-        ["hdparm", option, path], text=True, timeout=20,
+        ["hdparm", option, f"/proc/self/fd/{fd}"], text=True, timeout=20, pass_fds=(fd,),
         env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
 
 @contextmanager
@@ -51,8 +51,8 @@ def inspect_exclusive(disk):
         capacity = struct.unpack("=Q", fcntl.ioctl(fd, BLKGETSIZE64, bytes(8)))[0]
         if capacity != disk.size:
             raise PermissionError("Capacite modifiee")
-        visible, native = parse_hpa(query(disk.path, "-N"))
-        real = parse_dco(query(disk.path, "--dco-identify"))
+        visible, native = parse_hpa(query(fd, "-N"))
+        real = parse_dco(query(fd, "--dco-identify"))
         if not visible <= native <= real:
             raise ValueError("Capacites natives incoherentes")
         authorize_execution(disk)
