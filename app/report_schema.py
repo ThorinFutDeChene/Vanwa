@@ -11,7 +11,45 @@ from identity import (
     LEGACY_REPORT_PREFIX,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Physical measurements are never inferred from simulated progress.
+TECHNICAL_FIELDS = (
+    'system_uuid', 'apparent_capacity_bytes', 'real_capacity_bytes',
+    'prng_algorithm', 'final_pass_type', 'verification_mode',
+    'bytes_erased', 'percent_erased', 'rounds_requested', 'rounds_completed',
+    'hpa_present', 'hpa_size_bytes', 'dco_present', 'dco_size_bytes',
+    'write_errors', 'sync_errors', 'verification_errors',
+    'average_throughput_bytes_per_second', 'native_final_state',
+    'controller_return_code',
+)
+
+
+def simulation_metrics(disk, primary):
+    metrics = {key: {'status': 'unavailable', 'value': None}
+               for key in TECHNICAL_FIELDS}
+    metrics['apparent_capacity_bytes'] = {'status': 'simulation', 'value': disk.size}
+    if not primary:
+        metrics['system_uuid']['status'] = 'not_applicable'
+    return metrics
+
+
+def validate_metrics(metrics, support):
+    if not isinstance(metrics, dict) or set(metrics) != set(TECHNICAL_FIELDS):
+        raise ValueError('Metriques techniques incompletes')
+    for key, entry in metrics.items():
+        if not isinstance(entry, dict) or set(entry) != {'status', 'value'}:
+            raise ValueError('Metrique invalide')
+        status, value = entry['status'], entry['value']
+        if key == 'apparent_capacity_bytes':
+            if status != 'simulation' or type(value) is not int or value != support['capacity_bytes']:
+                raise ValueError('Capacite simulee incoherente')
+        elif key == 'system_uuid' and not support['system_disk']:
+            if status != 'not_applicable' or value is not None:
+                raise ValueError('UUID hors support systeme')
+        elif status != 'unavailable' or value is not None:
+            raise ValueError('Mesure physique non qualifiee')
+
 
 RESULTS = {
     "SIMULATION",
@@ -84,6 +122,7 @@ def create_report(
         },
     }
 
+    report["technical_metrics"] = simulation_metrics(disk, primary)
     validate_report(report)
     return report
 
@@ -95,7 +134,7 @@ def validate_report(report):
     try:
         if (
             type(report["schema_version"]) is not int
-            or report["schema_version"] != SCHEMA_VERSION
+            or report["schema_version"] not in (1, SCHEMA_VERSION)
         ):
             raise ValueError("Version de schéma incompatible")
 
@@ -207,6 +246,9 @@ def validate_report(report):
             or duration != (end - start).total_seconds()
         ):
             raise ValueError("Durée incohérente")
+
+        if report["schema_version"] == 2:
+            validate_metrics(report["technical_metrics"], support)
 
         intervention = report["intervention"]
 
