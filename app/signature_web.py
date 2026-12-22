@@ -1,4 +1,4 @@
-"""Local signature endpoint. TLS context required for non-loopback use."""
+"""Local signature endpoint. Temporary local HTTP; optional TLS."""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +27,6 @@ document.getElementById('form').onsubmit=async e=>{e.preventDefault();let b=docu
 </script></html>"""
 
 def start_server(session, persist, host="127.0.0.1", port=8767, tls=None):
-    if host not in ("127.0.0.1", "localhost") and tls is None:
-        raise ValueError("TLS obligatoire hors boucle locale")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
