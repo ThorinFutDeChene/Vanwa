@@ -8,8 +8,10 @@ import subprocess
 from contextlib import contextmanager
 from execution_guard import authorize_execution
 from core import fixtures, live_environment
+from hdd_capacity import validate_capacity
 
 BLKGETSIZE64 = 0x80081272
+BLKSSZGET = 0x1268
 
 def parse_hpa(output):
     match = re.search(r"max sectors\s*=\s*(\d+)\s*/\s*(\d+)", output)
@@ -54,8 +56,11 @@ def inspect_exclusive(disk):
         if not visible <= native <= real:
             raise ValueError("Capacites natives incoherentes")
         authorize_execution(disk)
-        yield {"capacity": capacity, "visible_sectors": visible,
+        evidence = {"capacity": capacity, "visible_sectors": visible,
                "native_sectors": native, "real_sectors": real,
                "hpa_present": visible < native, "dco_present": native < real}
+        sector = struct.unpack("=I", fcntl.ioctl(fd, BLKSSZGET, bytes(4)))[0]
+        validate_capacity(evidence, sector)
+        yield evidence
     finally:
         os.close(fd)
