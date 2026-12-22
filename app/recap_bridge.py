@@ -3,13 +3,19 @@
 from pathlib import Path
 
 from recap_schema import create_recap
+from report_schema import deserialize_report, simulation_metrics
 from recap_storage import save_recap
 
 
 def build_support(disk, outcome, primary):
     """Preserve technical and export results independently."""
 
+    metrics = simulation_metrics(disk, primary)
+    if getattr(outcome, "payload", b""):
+        report = deserialize_report(outcome.payload.decode("utf-8"))
+        metrics = report.get("technical_metrics", metrics)
     return {
+        "technical_metrics": metrics,
         "manufacturer": disk.brand,
         "model": disk.model,
         "serial": disk.serial,
