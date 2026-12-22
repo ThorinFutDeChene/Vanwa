@@ -35,7 +35,19 @@ def result_label(result, demo=True):
 
 def validate_destination(root):
     root=Path(root)
-    if root == Path("/run/thorinux-data/certificat") and (not os.path.ismount(root.parent) or not (root.parent/".thorinux-recette").is_file()):
+    if root in (
+        Path("/run/vanwa-data/certificat"),
+        Path("/run/thorinux-data/certificat"),
+    ) and (
+        not os.path.ismount(root.parent)
+        or not any(
+            (root.parent / marker).is_file()
+            for marker in (
+                ".vanwa-recette",
+                ".thorinux-recette",
+            )
+        )
+    ):
         raise OSError("Partition de certificats USB non montée")
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free<20*1024*1024:
