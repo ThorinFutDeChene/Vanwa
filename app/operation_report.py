@@ -114,6 +114,7 @@ def record_operation(
 
     method = decision.method
 
+    virtual_metrics = getattr(detail, "virtual_metrics", None)
     detail = (
         str(detail or "").strip()
         or "Aucun detail technique disponible"
@@ -138,6 +139,7 @@ def record_operation(
             detail,
             client,
             technician,
+            virtual_metrics=virtual_metrics,
         )
 
         payload = serialize_report(report).encode("utf-8")
