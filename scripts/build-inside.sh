@@ -23,6 +23,8 @@ lightdm-gtk-greeter
 python3
 python3-tk
 python3-pil.imagetk
+python3-qrcode
+iproute2
 python3-reportlab
 xarchiver
 evince
@@ -35,6 +37,13 @@ fonts-dejavu
 firmware-linux
 firmware-misc-nonfree
 locales
+EOF
+# No UFW in the dedicated Live appliance, including recommended dependencies.
+mkdir -p config/includes.chroot/etc/apt/preferences.d
+cat > config/includes.chroot/etc/apt/preferences.d/vanwa-no-ufw <<'EOF'
+Package: ufw
+Pin: version *
+Pin-Priority: -1
 EOF
 cp -a /src/app/. config/includes.chroot/opt/vanwa/
 install -m 755 /src/scripts/live-launch.sh config/includes.chroot/usr/local/bin/vanwa-live-launch
@@ -69,6 +78,10 @@ EOF
 cat > config/hooks/live/0100-vanwa.hook.chroot <<'EOF'
 #!/bin/sh
 set -eu
+if dpkg-query -W -f='${Status}' ufw 2>/dev/null | grep -q 'install ok installed'; then
+    echo 'UFW interdit dans Vanwa Live' >&2
+    exit 1
+fi
 systemctl enable vanwa-data.service
 EOF
 chmod +x config/hooks/live/0100-vanwa.hook.chroot
