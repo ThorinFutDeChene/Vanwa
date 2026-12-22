@@ -18,6 +18,25 @@ def addresses():
     return sorted({a["local"] for interface in data for a in interface.get("addr_info", [])
                    if a.get("scope") == "global"})
 
+def choose_mode(parent):
+    win = tk.Toplevel(parent)
+    win.title("Connexion du smartphone")
+    win.transient(parent)
+    win.grab_set()
+    selected = []
+    def select(mode):
+        selected.append(mode)
+        win.destroy()
+    tk.Label(win, text="Choisissez le mode de connexion").pack(padx=20, pady=12)
+    for mode, detail in (("Wi-Fi", "Point d'accès Vanwa"),
+                         ("USB", "Activez le partage USB du smartphone"),
+                         ("Ethernet", "Branchez le câble direct")):
+        tk.Button(win, text=mode + " — " + detail,
+                  command=lambda m=mode: select(m), width=48).pack(padx=12, pady=5)
+    tk.Button(win, text="Annuler", command=win.destroy).pack(pady=12)
+    parent.wait_window(win)
+    return selected[0] if selected else None
+
 def show_signature(app):
     result = app.last_intervention_result
     if not result or result.internal_error or result.export_failed or result.recap_failed:
@@ -31,7 +50,7 @@ def show_signature(app):
     try:
         import qrcode
         from PIL import ImageTk
-        mode = simpledialog.askstring("Connexion", "Mode : Wi-Fi, USB ou Ethernet\nPour USB, activez le partage du smartphone.", initialvalue="Wi-Fi", parent=app.root)
+        mode = choose_mode(app.root)
         if mode is None:
             return
         if mode not in ("Wi-Fi", "USB", "Ethernet"):
