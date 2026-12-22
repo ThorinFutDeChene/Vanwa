@@ -1,6 +1,7 @@
 """Computer identity snapshot before disk processing."""
 
 from core import pc_info
+from uuid import UUID
 
 FIELDS = (
     "Marque",
@@ -52,6 +53,13 @@ def normalize_identity(data):
             value = UNKNOWN
 
         result[field] = value
+
+    try:
+        ident = UUID(str(data.get('UUID système', '')))
+        if ident.int not in (0, (1 << 128) - 1):
+            result['UUID système'] = str(ident)
+    except (ValueError, TypeError):
+        pass
 
     return result
 
