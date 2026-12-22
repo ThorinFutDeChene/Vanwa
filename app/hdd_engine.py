@@ -77,3 +77,10 @@ def run_hdd(stream, size, progress=lambda p, phase: None,
     finally:
         result.elapsed = time.monotonic()-start
     return result
+
+
+class HDDDetail(str):
+    def __new__(cls, text, result):
+        obj = super().__new__(cls, text)
+        obj.virtual_metrics = dict(vars(result))
+        return obj
