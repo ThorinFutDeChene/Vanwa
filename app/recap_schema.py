@@ -3,6 +3,7 @@
 import json
 import re
 import uuid
+from report_schema import validate_metrics
 
 from datetime import datetime
 from identity import ERASER_NAME, VERSION
@@ -212,6 +213,9 @@ def validate_recap(recap):
                 type(support["system_disk"]) is bool,
                 "Identification système invalide",
             )
+
+            if "technical_metrics" in support:
+                validate_metrics(support["technical_metrics"], support)
 
             primary_count += support["system_disk"]
 
