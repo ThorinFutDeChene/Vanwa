@@ -172,5 +172,12 @@ def hdd_recipe(disk, progress, cancelled=lambda: False):
             raise RuntimeError("Flux non régulier interdit")
         for _ in range(32): stream.write(os.urandom(1024 * 1024))
         checked(0, "Préparation")
-        overwrite_verify(stream, size, checked, 1024 * 1024)
+        from hdd_engine import run_hdd
+        result = run_hdd(stream, size, checked, cancelled, 1024 * 1024)
+        if result.state == "cancelled":
+            raise InterruptedError(result.detail)
+        if result.state != "completed":
+            raise RuntimeError(result.detail)
+        if result.written != size or result.verified != size:
+            raise RuntimeError("Recette HDD incomplete")
     return "Recette HDD : 32 Mio virtuels écrasés et relus intégralement ; aucun disque cible écrit"
