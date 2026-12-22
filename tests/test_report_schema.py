@@ -41,6 +41,29 @@ class ReportSchemaTests(unittest.TestCase):
             "Technicien exemple",
         )
 
+    def test_uuid_snapshot_roundtrip(self):
+        from computer_identity import capture_identity, identity_for_support
+        ident = "12345678-1234-4321-8765-123456789abc"
+        for primary in (True, False):
+            with self.subTest(primary=primary):
+                snapshot = capture_identity(True, {self.disk.path: primary},
+                                            lambda: {"UUID système": ident})
+                report = create_report(self.disk, primary,
+                    identity_for_support(snapshot, primary), self.start, self.start,
+                    "Simulation", "SIMULATION", "Test")
+                metric = deserialize_report(serialize_report(report))["technical_metrics"]["system_uuid"]
+                self.assertEqual(metric, {"status": "measured", "value": ident}
+                    if primary else {"status": "not_applicable", "value": None})
+
+    def test_uuid_invalid_values(self):
+        for ident in ("", "unknown", "00000000-0000-0000-0000-000000000000",
+                      "ffffffff-ffff-ffff-ffff-ffffffffffff"):
+            with self.subTest(ident=ident):
+                report = create_report(self.disk, True, {"UUID système": ident},
+                    self.start, self.start, "Simulation", "SIMULATION", "Test")
+                self.assertEqual(report["technical_metrics"]["system_uuid"],
+                                 {"status": "unavailable", "value": None})
+
     def test_valid_report(self):
         self.assertEqual(
             validate_report(self.report),
