@@ -697,7 +697,7 @@ class App:
                         self.button(
                             final_actions,
                             "Reexporter les rapports",
-                            self.retry_documents,
+                            lambda: App.retry_documents(self),
                         ).pack(side="left", padx=5)
 
                         self.return_button.configure(
@@ -711,7 +711,7 @@ class App:
                         self.button(
                             final_actions,
                             "Abandonner les exports",
-                            self.abandon_documents,
+                            lambda: App.abandon_documents(self),
                         ).pack(side="left", padx=5)
 
                     recovery = getattr(
