@@ -124,7 +124,6 @@ class App:
         self.label(self.body,"Sélection multiple : Ctrl + clic. Les supports bloqués ne sont jamais traités.",10,MUTED).pack(anchor="w")
         line=tk.Frame(self.body,bg=BG); line.pack(fill="x",pady=8)
         self.label(line,"Client").pack(side="left"); self.client=tk.Entry(line,width=19); self.client.pack(side="left",padx=6)
-        self.label(line,"Technicien").pack(side="left"); self.tech=tk.Entry(line,width=19); self.tech.pack(side="left",padx=6)
         self.label(self.body,"Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
         self.label(self.body,"Support Vanwa exclu de l’inventaire • Rapports techniques JSON",11,"#74C69D").pack(anchor="w",pady=4)
         actions=tk.Frame(self.body,bg=BG); actions.pack(fill="x",pady=8)
@@ -166,7 +165,8 @@ class App:
                 continue
             primaries[d.path]=messagebox.askyesno("Identification du disque système",f"{d.model} ({d.serial})\nSignatures : {d.hints or 'non disponibles'}\n\nCe support est-il le disque système principal ?")
         if not messagebox.askyesno("Confirmation 2/2","Lancer la simulation et enregistrer les rapports techniques JSON ? Aucun effacement physique ne sera effectué."): return
-        client,tech=self.client.get(),self.tech.get()
+        client,tech=self.client.get(),""
+        self.signature_saved = False
         self.last_operation_records = ()
         self.summary_failed = False
         self.shutdown_pending = False
@@ -681,6 +681,9 @@ class App:
                         side="left", padx=5
                     )
 
+                    if result.records and not result.export_failed and not result.recap_failed and not result.internal_error:
+                        self.button(final_actions, "Signer le rapport", lambda: App.sign_report(self)).pack(side="left", padx=5)
+
                     self.shutdown_button = self.button(
                         final_actions,
                         "Éteindre l'ordinateur",
@@ -793,6 +796,10 @@ class App:
         return recovery_required(
             getattr(self, "last_intervention_result", None)
         )
+
+    def sign_report(self):
+        from signature_dialog import show_signature
+        show_signature(self)
 
     def shutdown(self):
         if App.documents_pending(self):
