@@ -34,13 +34,14 @@ def query(fd, option):
         env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
 
 @contextmanager
-def inspect_exclusive(disk):
+def inspect_exclusive(disk, *, writable=False):
     if not live_environment() or disk in fixtures():
         raise PermissionError("Session Live physique obligatoire")
     if disk.kind != "HDD" or disk.transport.lower() not in ("ata", "sata"):
         raise PermissionError("HDD ATA uniquement")
     authorize_execution(disk)
-    fd = os.open(disk.path, os.O_RDONLY | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC)
+    access = os.O_RDWR if writable else os.O_RDONLY
+    fd = os.open(disk.path, access | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
         if not stat.S_ISBLK(info.st_mode):
@@ -61,6 +62,10 @@ def inspect_exclusive(disk):
                "hpa_present": visible < native, "dco_present": native < real}
         sector = struct.unpack("=I", fcntl.ioctl(fd, BLKSSZGET, bytes(4)))[0]
         validate_capacity(evidence, sector)
-        yield evidence
+        evidence["logical_sector_size"] = sector
+        if writable:
+            yield fd, evidence
+        else:
+            yield evidence
     finally:
         os.close(fd)

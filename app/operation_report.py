@@ -55,7 +55,7 @@ class OperationReport:
     @property
     def successful(self):
         return (
-            self.technical_result == "SIMULATION"
+            self.technical_result in ("SIMULATION", "SUCCÈS")
             and self.exported
         )
 
@@ -64,7 +64,7 @@ class OperationReport:
         if not self.exported:
             return "ECHEC"
 
-        if self.technical_result == "SIMULATION":
+        if self.technical_result in ("SIMULATION", "SUCCÈS"):
             return "TERMINE"
 
         if self.technical_result == "ANNULATION":
@@ -95,10 +95,11 @@ def record_operation(
     client="",
     technician="",
     storage_guard=None,
+    physical_metrics=None,
 ):
     """Preserve technical results independently of export."""
 
-    if result not in RESULTS:
+    if result not in (RESULTS if physical_metrics is None else {"SUCCÈS", "ÉCHEC", "ANNULATION"}):
         raise ValueError("Resultat technique invalide")
 
     if type(primary) is not bool:
@@ -112,7 +113,7 @@ def record_operation(
     if decision.simulation_only is not True:
         raise PermissionError("Operation physique interdite")
 
-    method = decision.method
+    method = decision.method if physical_metrics is None else "Ecrasement integral + lecture de controle"
 
     virtual_metrics = getattr(detail, "virtual_metrics", None)
     detail = (
@@ -140,6 +141,7 @@ def record_operation(
             client,
             technician,
             virtual_metrics=virtual_metrics,
+            physical_metrics=physical_metrics,
         )
 
         payload = serialize_report(report).encode("utf-8")

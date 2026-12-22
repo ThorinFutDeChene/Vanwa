@@ -11,10 +11,14 @@ def build_support(disk, outcome, primary):
     """Preserve technical and export results independently."""
 
     metrics = simulation_metrics(disk, primary)
+    physical = {}
     if getattr(outcome, "payload", b""):
         report = deserialize_report(outcome.payload.decode("utf-8"))
         metrics = report.get("technical_metrics", metrics)
+        if not report["simulation"]:
+            physical = {"physical_hdd_metrics": report["physical_hdd_metrics"]}
     return {
+        **physical,
         "technical_metrics": metrics,
         "manufacturer": disk.brand,
         "model": disk.model,

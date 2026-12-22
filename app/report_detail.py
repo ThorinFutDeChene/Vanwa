@@ -53,6 +53,7 @@ def format_duration(value):
 def result_color(result):
     return {
         "SIMULATION": GREEN,
+        "SUCCÈS": GREEN,
         "ÉCHEC": RED,
         "ANNULATION": ORANGE,
     }.get(result, FG)
@@ -193,7 +194,7 @@ def show_report(parent, report):
 
     tk.Label(
         header,
-        text=DISCLAIMER,
+        text=DISCLAIMER if report["simulation"] else "RAPPORT PHYSIQUE — capacité adressable uniquement",
         font=("DejaVu Sans", 10, "bold"),
         fg=ORANGE,
         bg=BG,

@@ -12,6 +12,8 @@ from identity import (
     LEGACY_REPORT_PREFIX,
 )
 
+from hdd_measurements import validate_measurements, STATES
+
 SCHEMA_VERSION = 2
 
 # Physical measurements are never inferred from simulated progress.
@@ -88,6 +90,7 @@ def create_report(
     client="",
     technician="",
     virtual_metrics=None,
+    physical_metrics=None,
 ):
     if type(primary) is not bool:
         raise ValueError("Identification système invalide")
@@ -141,6 +144,18 @@ def create_report(
             pass
     if virtual_metrics is not None:
         report["virtual_hdd_metrics"] = dict(virtual_metrics)
+    if physical_metrics is not None:
+        if virtual_metrics is not None:
+            raise ValueError("Mesures physiques et virtuelles incompatibles")
+
+        data = validate_measurements(physical_metrics, disk.size)
+        report["simulation"] = False
+        report["physical_verified"] = data["state"] == "completed"
+        report["physical_hdd_metrics"] = dict(data)
+        report["technical_metrics"] = physical_hdd_metrics(
+            report["technical_metrics"], data
+        )
+
     validate_report(report)
     return report
 
@@ -159,11 +174,19 @@ def validate_report(report):
         if report["document_type"] != "disk_erasure_report":
             raise ValueError("Type de document invalide")
 
-        if report["simulation"] is not True:
-            raise ValueError("Rapport physique interdit")
+        if type(report["simulation"]) is not bool:
+            raise ValueError("Mode invalide")
 
-        if report["physical_verified"] is not False:
-            raise ValueError("Vérification physique interdite")
+        if type(report["physical_verified"]) is not bool:
+            raise ValueError("Verification invalide")
+
+        if report["simulation"]:
+            if report["physical_verified"]:
+                raise ValueError("Verification physique interdite")
+            if "physical_hdd_metrics" in report:
+                raise ValueError("Mesures physiques hors contexte")
+        elif report["schema_version"] != 2:
+            raise ValueError("Rapport physique incompatible")
 
         ident = report["report_id"]
 
@@ -235,7 +258,8 @@ def validate_report(report):
 
         operation = report["operation"]
 
-        if operation["result"] not in RESULTS:
+        allowed_results = RESULTS if report["simulation"] else set(STATES.values())
+        if operation["result"] not in allowed_results:
             raise ValueError("Résultat inconnu")
 
         for key in ("method", "verification_detail"):
@@ -266,7 +290,10 @@ def validate_report(report):
             raise ValueError("Durée incohérente")
 
         if report["schema_version"] == 2:
-            validate_metrics(report["technical_metrics"], support)
+            if report["simulation"]:
+                validate_metrics(report["technical_metrics"], support)
+            else:
+                validate_physical_report(report)
 
         if "virtual_hdd_metrics" in report:
             m = report["virtual_hdd_metrics"]
@@ -294,6 +321,87 @@ def validate_report(report):
         raise ValueError("Structure de rapport invalide") from exc
 
     return report
+
+
+def physical_hdd_metrics(base, data):
+    metrics = {
+        key: {"status": "unavailable", "value": None}
+        for key in TECHNICAL_FIELDS
+    }
+    metrics["system_uuid"] = dict(base["system_uuid"])
+
+    values = {
+        "bytes_erased": data["written"],
+        "percent_erased": 100 * data["written"] / data["capacity"],
+        "write_errors": data["write_errors"],
+        "sync_errors": data["sync_errors"],
+        "verification_errors": data["verification_errors"],
+        "native_final_state": data["state"],
+    }
+
+    if data["state"] == "completed":
+        values.update({
+            "apparent_capacity_bytes": data["capacity"],
+            "real_capacity_bytes": data["capacity"],
+            "final_pass_type": "zero",
+            "verification_mode": "full_readback",
+            "rounds_requested": 1,
+            "rounds_completed": 1,
+            "hpa_present": False,
+            "hpa_size_bytes": 0,
+            "dco_present": False,
+            "dco_size_bytes": 0,
+        })
+
+    for key, value in values.items():
+        metrics[key] = {"status": "measured", "value": value}
+
+    return metrics
+
+
+def validate_physical_report(report):
+    support = report["support"]
+
+    if support["technology"] != "HDD":
+        raise ValueError("Technologie physique non qualifiee")
+
+    if support["transport"].lower() not in ("ata", "sata"):
+        raise ValueError("Transport physique non qualifie")
+
+    if "virtual_hdd_metrics" in report:
+        raise ValueError("Mesures virtuelles incompatibles")
+
+    data = validate_measurements(
+        report["physical_hdd_metrics"],
+        support["capacity_bytes"],
+    )
+
+    if report["operation"]["result"] != STATES[data["state"]]:
+        raise ValueError("Resultat physique incoherent")
+
+    if report["physical_verified"] != (data["state"] == "completed"):
+        raise ValueError("Verification physique incoherente")
+
+    metrics = report["technical_metrics"]
+
+    if not isinstance(metrics, dict) or set(metrics) != set(TECHNICAL_FIELDS):
+        raise ValueError("Metriques physiques incompletes")
+
+    expected = physical_hdd_metrics(metrics, data)
+
+    if json.dumps(metrics, sort_keys=True, allow_nan=False) != json.dumps(
+        expected, sort_keys=True, allow_nan=False
+    ):
+        raise ValueError("Metriques physiques incoherentes")
+
+    # Reutilisation du validateur historique pour le seul UUID.
+    from types import SimpleNamespace
+    base = simulation_metrics(
+        SimpleNamespace(size=support["capacity_bytes"]),
+        support["system_disk"],
+    )
+    base["system_uuid"] = metrics["system_uuid"]
+    validate_metrics(base, support)
 
 
 def serialize_report(report):

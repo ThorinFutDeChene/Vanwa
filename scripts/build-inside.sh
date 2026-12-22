@@ -21,6 +21,7 @@ openbox
 lightdm
 lightdm-gtk-greeter
 python3
+sudo
 python3-tk
 python3-pil.imagetk
 python3-qrcode
@@ -55,6 +56,11 @@ Pin: version *
 Pin-Priority: -1
 EOF
 cp -a /src/app/. config/includes.chroot/opt/vanwa/
+mkdir -p config/includes.chroot/etc/sudoers.d
+printf '%s\n' 'vanwa ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/vanwa/live_hdd.py' > config/includes.chroot/etc/sudoers.d/vanwa-hdd
+chmod 0440 config/includes.chroot/etc/sudoers.d/vanwa-hdd
+chown -R root:root config/includes.chroot/opt/vanwa
+chmod -R go-w config/includes.chroot/opt/vanwa
 install -m 755 /src/scripts/live-launch.sh config/includes.chroot/usr/local/bin/vanwa-live-launch
 install -m 755 /src/scripts/live-data.sh config/includes.chroot/usr/local/bin/vanwa-live-data
 mkdir -p config/includes.chroot/etc/lightdm/lightdm.conf.d config/includes.chroot/usr/share/xsessions

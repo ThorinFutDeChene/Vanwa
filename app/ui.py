@@ -60,6 +60,7 @@ class App:
         except OSError:
             self.live_mode = True
 
+        self.physical_mode = bool(self.live_mode and live_shutdown)
         self.live_mode = self.live_mode or live_shutdown
         self.inventory = bool(inventory or self.live_mode)
         self.logo=Image.open(LOGO).convert("RGBA"); self.events=queue.Queue(); self.running=False
@@ -89,7 +90,7 @@ class App:
         self.label(h,"Utilitaire autonome d’effacement sécurisé",12,MUTED).pack(anchor="w")
         self.label(head,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(side="right")
         tk.Frame(outer,height=2,bg=COPPER).pack(fill="x",pady=12)
-        self.label(outer,"RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
+        self.label(outer,"LIVE — EFFACEMENT IRREVERSIBLE HDD" if self.physical_mode else "RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
         self.body=tk.Frame(outer,bg=BG); self.body.pack(fill="both",expand=True)
         self.home()
         self.root.after(70,self.poll)
@@ -116,15 +117,15 @@ class App:
             self.disks=[]; messagebox.showerror("Inventaire",str(e))
         columns=("model","type","cap","serial","status","method")
         self.tree=ttk.Treeview(self.body,columns=columns,show="headings",selectmode="extended",height=6)
-        for c,title,w in zip(columns,("Support","Type","Capacité","N° de série","État","Méthode simulée"),(150,65,75,135,150,240)):
+        for c,title,w in zip(columns,("Support","Type","Capacité","N° de série","État","Méthode" if self.physical_mode else "Méthode simulée"),(150,65,75,135,150,240)):
             self.tree.heading(c,text=title); self.tree.column(c,width=w,minwidth=60)
         for i,d in enumerate(self.disks):
-            self.tree.insert("", "end",iid=str(i),values=(d.model,d.kind,f"{d.size/1e9:.0f} Go",d.serial,d.blocked or "Disponible en simulation",method_label(d)))
+            self.tree.insert("", "end",iid=str(i),values=(d.model,d.kind,f"{d.size/1e9:.0f} Go",d.serial,d.blocked or ("HDD physique" if self.physical_mode else "Disponible en simulation"),method_label(d)))
         self.tree.pack(fill="both",expand=True,pady=5)
         self.label(self.body,"Sélection multiple : Ctrl + clic. Les supports bloqués ne sont jamais traités.",10,MUTED).pack(anchor="w")
         line=tk.Frame(self.body,bg=BG); line.pack(fill="x",pady=8)
         self.label(line,"Client").pack(side="left"); self.client=tk.Entry(line,width=19); self.client.pack(side="left",padx=6)
-        self.label(self.body,"Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
+        self.label(self.body,"Méthode : écrasement et relecture HDD" if self.physical_mode else "Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
         self.label(self.body,"Support Vanwa exclu de l’inventaire • Rapports techniques JSON",11,"#74C69D").pack(anchor="w",pady=4)
         actions=tk.Frame(self.body,bg=BG); actions.pack(fill="x",pady=8)
         self.button(actions,"Actualiser",self.home).pack(side="left")
@@ -136,7 +137,7 @@ class App:
                 self.toggle_inventory,
             ).pack(side="left", padx=4)
         self.button(actions,"Historique des certificats",self.history).pack(side="left",padx=8)
-        self.button(actions,"LANCER LA SIMULATION",self.confirm,True).pack(side="right")
+        self.button(actions,"EFFACER LES HDD" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
     def toggle_inventory(self):
         if self.live_mode:
             self.inventory = True
@@ -153,25 +154,27 @@ class App:
 
     def confirm(self):
         ds=[self.disks[int(x)] for x in self.tree.selection()]
+        if self.physical_mode and any(d.kind != "HDD" or d.transport not in ("ata", "sata") for d in ds):
+            return messagebox.showerror("Support", "Seuls les HDD ATA/SATA sont qualifies.")
         if not ds: return messagebox.showwarning("Sélection","Sélectionne au moins un support.")
         if any(not recipe_decision(d).allowed for d in ds): return messagebox.showerror("Support protégé","Un support sélectionné est bloqué.")
         try: validate_destination(self.output)
         except OSError as e: return messagebox.showerror("Certificats",str(e))
-        if not messagebox.askyesno("Confirmation 1/2","Simuler le traitement de :\n"+"\n".join(f"{d.model} — {d.serial}\n{method_label(d)}" for d in ds)): return
+        if not messagebox.askyesno("Confirmation 1/2",("EFFACER DEFINITIVEMENT :\n" if self.physical_mode else "Simuler le traitement de :\n")+"\n".join(f"{d.model} — {d.serial}\n{method_label(d)}" for d in ds)): return
         primaries={}
         for d in ds:
             if any(primaries.values()):
                 primaries[d.path] = False
                 continue
             primaries[d.path]=messagebox.askyesno("Identification du disque système",f"{d.model} ({d.serial})\nSignatures : {d.hints or 'non disponibles'}\n\nCe support est-il le disque système principal ?")
-        if not messagebox.askyesno("Confirmation 2/2","Lancer la simulation et enregistrer les rapports techniques JSON ? Aucun effacement physique ne sera effectué."): return
+        if not messagebox.askyesno("Confirmation 2/2","DESTRUCTION IRREVERSIBLE DES DONNEES. Confirmer les supports selectionnes ?" if self.physical_mode else "Lancer la simulation et enregistrer les rapports techniques JSON ? Aucun effacement physique ne sera effectué."): return
         client,tech=self.client.get(),""
         self.signature_saved = False
         self.last_operation_records = ()
         self.summary_failed = False
         self.shutdown_pending = False
         self.clear(); self.running=True
-        self.status=self.label(self.body,"EFFACEMENT SIMULÉ EN COURS",17,FG,True);self.status.pack(pady=5)
+        self.status=self.label(self.body,"EFFACEMENT PHYSIQUE EN COURS" if self.physical_mode else "EFFACEMENT SIMULÉ EN COURS",17,FG,True);self.status.pack(pady=5)
         self.radial=tk.Label(self.body,bg=BG);self.radial.pack()
         self.pct=self.label(self.body,"0 %",27,COPPER,True);self.pct.pack()
         self.detail = self.label(
@@ -196,7 +199,7 @@ class App:
 
         self.cancel_button = ttk.Button(
             self.body,
-            text="Interrompre la simulation",
+            text="Interrompre le traitement" if getattr(self, "physical_mode", False) else "Interrompre la simulation",
             command=self.request_cancel,
         )
 
@@ -362,6 +365,7 @@ class App:
                 result = "SIMULATION"
                 detail = ""
                 path = None
+                physical_metrics = None
 
                 def progress(p, phase):
                     batch.update(d.path, p)
@@ -381,11 +385,18 @@ class App:
                     validate_destination(self.output)
                     storage_guard.check()
 
-                    detail = execute_recipe(
-                        d, progress,
-                        cancelled=self.batch_control.cancelled,
-                        indeterminate=(d.kind == "NVMe"),
-                    )
+                    if getattr(self, "physical_mode", False):
+                        from live_client import execute
+                        from hdd_measurements import STATES
+                        physical_metrics = execute(d, progress, self.batch_control.cancelled)
+                        result = STATES[physical_metrics["state"]]
+                        detail = physical_metrics["detail"]
+                    else:
+                        detail = execute_recipe(
+                            d, progress,
+                            cancelled=self.batch_control.cancelled,
+                            indeterminate=(d.kind == "NVMe"),
+                        )
 
                 except InterruptedError as exc:
                     result = "ANNULATION"
@@ -398,6 +409,8 @@ class App:
                 end = now()
 
                 try:
+                    if getattr(self, "physical_mode", False) and physical_metrics is None:
+                        raise RuntimeError("Resultat physique non disponible : aucun rapport de simulation emis")
                     outcome = record_operation(
                         self.output,
                         d,
@@ -410,6 +423,7 @@ class App:
                         client,
                         tech,
                         storage_guard=storage_guard,
+                        **({"physical_metrics": physical_metrics} if physical_metrics is not None else {}),
                     )
 
                 except Exception as exc:
@@ -564,11 +578,11 @@ class App:
                     good = result.successful
 
                     labels = {
-                        "SUCCESS": "SIMULATION TERMINÉE",
+                        "SUCCESS": ("TRAITEMENT TERMINÉ" if getattr(self, "physical_mode", False) else "SIMULATION TERMINÉE"),
                         "INTERNAL_ERROR": "ERREUR INTERNE",
-                        "FAILED": "SIMULATION AVEC ANOMALIES",
+                        "FAILED": ("TRAITEMENT AVEC ANOMALIES" if getattr(self, "physical_mode", False) else "SIMULATION AVEC ANOMALIES"),
                         "EXPORT_FAILED": "ERREUR D'ENREGISTREMENT",
-                        "CANCELLED": "SIMULATION ANNULÉE",
+                        "CANCELLED": ("TRAITEMENT ANNULÉ" if getattr(self, "physical_mode", False) else "SIMULATION ANNULÉE"),
                     }
 
                     color = (
@@ -603,7 +617,7 @@ class App:
 
                     lines = [
                         f"{result.total} support(s) pris en charge",
-                        f"{successful} simulation(s) réussie(s)",
+                        f"{successful} traitement(s) réussi(s)",
                     ]
 
                     if result.internal_error:

@@ -260,7 +260,7 @@ def show_recap(parent, root, path):
 
     tk.Label(
         header,
-        text=DISCLAIMER,
+        text=DISCLAIMER if recap["simulation"] else "RAPPORT PHYSIQUE — capacité adressable uniquement",
         font=("DejaVu Sans", 10, "bold"),
         fg=ORANGE,
         bg=BG,
@@ -270,7 +270,7 @@ def show_recap(parent, root, path):
 
     tk.Label(
         header,
-        text="SIMULATION OK" if good else "ANOMALIES",
+        text=("SIMULATION OK" if recap["simulation"] else "TRAITEMENT OK") if good else "ANOMALIES",
         font=("Orbitron", 14, "bold"),
         fg=GREEN if good else RED,
         bg=BG,
