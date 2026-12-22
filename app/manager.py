@@ -1,0 +1,232 @@
+"""Read-only document manager and printable PDF export."""
+import json
+import hashlib
+import os
+import sys
+import tempfile
+from PIL import Image as PILImage, ImageTk
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from xml.sax.saxutils import escape
+from report_index import build_index
+from report_storage import load_report
+from recap_storage import load_recap
+from report_detail import build_sections
+from recap_detail import build_recap_sections
+from signature_storage import list_signatures, load_signature
+
+def portable_root():
+    # Frozen executables must use their actual location, not the extraction directory.
+    location = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+    if location.name.casefold() in ('app', 'manager', 'vanwa-manager'):
+        return location.parent
+    return location
+
+
+CONFIG = portable_root() / 'configuration' / 'entreprise.json'
+BG = '#171B22'
+PANEL = '#222831'
+FG = '#F2F1EE'
+COPPER = '#C47A2C'
+
+FIELDS = ('nom', 'adresse', 'SIRET', 'telephone', 'email', 'site', 'logo')
+
+
+def export_pdf(path, destination, company, root):
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    if not company.get('nom', '').strip():
+        raise ValueError('Nom entreprise obligatoire')
+    path = Path(path)
+    recap = path.name.startswith('VANWA-RECAP-')
+    doc = (load_recap if recap else load_report)(path)
+    ident = doc['recap_id' if recap else 'report_id']
+    sections = (build_recap_sections if recap else build_sections)(doc)
+    styles = getSampleStyleSheet()
+    story = []
+    def line(value, style='BodyText'):
+        story.append(Paragraph(escape(str(value)), styles[style]))
+    logo = company.get('logo')
+    if logo:
+        img = Image(logo)
+        img._restrictSize(45*mm, 22*mm)
+        story.append(img)
+    line(company['nom'], 'Heading1')
+    for key in FIELDS[1:-1]:
+        if company.get(key): line(company[key])
+    line('Rapport technique Vanwa', 'Title')
+    line('SIMULATION - aucun effacement physique attesté' if doc['simulation'] else 'Rapport physique - voir résultat et périmètre de vérification', 'Heading2')
+    for title, rows in sections:
+        line(title, 'Heading2')
+        for label, value in rows:
+            line(f'{label} : {value}')
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    line('Signatures associées', 'Heading2')
+    found = False
+    for candidate in list_signatures(root):
+        try:
+            sig = load_signature(candidate)
+            if sig['documents'].get(ident) != digest: continue
+            signer = sig['signer']
+            line(f"{signer['given_name']} {signer['surname']} - {signer['role']} - {sig['signed_at']}")
+            line(sig['signature_id'])
+            found = True
+        except (ValueError, OSError, KeyError, TypeError):
+            continue
+    if not found: line('Rapport non signé')
+    line('SHA-256 : ' + digest)
+    def footer(canvas, document):
+        canvas.setFont('Helvetica', 8)
+        canvas.drawString(18*mm, 12*mm, ident)
+        canvas.drawRightString(192*mm, 12*mm, str(document.page))
+    SimpleDocTemplate(str(destination), pagesize=A4, bottomMargin=22*mm).build(story, onFirstPage=footer, onLaterPages=footer)
+
+
+def main():
+    window = tk.Tk()
+    window.title('Vanwa Manager')
+    window.geometry('1100x700')
+    window.configure(bg=BG)
+    window.minsize(850, 550)
+    style = ttk.Style(window)
+    style.theme_use('clam')
+    style.configure('.', background=BG, foreground=FG, font=('Sans', 11))
+    style.configure('TButton', background=PANEL, foreground=FG, padding=8)
+    style.map('TButton', background=[('active', COPPER)])
+    style.configure('TEntry', fieldbackground=PANEL, foreground=FG, insertcolor=FG)
+    style.configure('Treeview', background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=32)
+    style.configure('Treeview.Heading', background=BG, foreground=FG, padding=8)
+    style.map('Treeview', background=[('selected', COPPER)], foreground=[('selected', '#171B22')])
+    header = ttk.Frame(window, padding=14)
+    header.pack(fill='x')
+    asset = Path(__file__).parent / 'assets' / 'thorinux_logo.png'
+    if asset.is_file():
+        with PILImage.open(asset) as image:
+            image.thumbnail((72, 72))
+            window.brand_image = ImageTk.PhotoImage(image)
+        ttk.Label(header, image=window.brand_image).pack(side='left', padx=(0, 16))
+    ttk.Label(header, text='VANWA  /  MANAGER', foreground=COPPER, font=('Sans', 22, 'bold')).pack(anchor='w')
+    ttk.Label(header, text='Consultation et certification des effacements').pack(anchor='w')
+    root = portable_root() / 'certificat'
+    query = tk.StringVar()
+    company = {}
+    if CONFIG.exists():
+        try: company.update(json.loads(CONFIG.read_text()))
+        except (ValueError, OSError): pass
+    if company.get('logo'):
+        company['logo'] = str(CONFIG.parent / Path(company['logo']).name)
+    ttk.Label(window, text='Rechercher un rapport', padding=(10, 4)).pack(anchor='w')
+    ttk.Entry(window, textvariable=query).pack(fill='x', padx=10, pady=(0, 10))
+    tree = ttk.Treeview(window, columns=('date','client','support','result'), show='headings', selectmode='extended')
+    for key, label in zip(tree['columns'], ('Date', 'Client', 'Support', 'Résultat')): tree.heading(key, text=label)
+    tree.pack(fill='both', expand=True, padx=10)
+    paths = {}
+    def refresh(*args):
+        tree.delete(*tree.get_children()); paths.clear()
+        if not root.is_dir():
+            status.set("Dossier certificat absent sur le support Vanwa")
+            return
+        index = build_index(root)
+        for entry in (*index.reports, *index.recaps):
+            values = (str(entry.started_at), entry.client, getattr(entry,'model','Intervention multisupport'), getattr(entry,'result','Récapitulatif'))
+            if query.get().casefold() not in (' '.join(values)+str(entry.path)).casefold(): continue
+            key = tree.insert('', 'end', values=values); paths[key] = entry.path
+        status.set(f'{len(paths)} documents - {len(index.issues)} anomalies indexées')
+    def settings():
+        dialog = tk.Toplevel(window)
+        dialog.title('Paramètres de l’entreprise')
+        dialog.configure(bg=BG)
+        dialog.transient(window)
+        dialog.grab_set()
+        entries = {}
+        labels = ('Raison sociale *', 'Adresse', 'SIRET', 'Téléphone', 'E-mail', 'Site web')
+        for i, (key, label) in enumerate(zip(FIELDS[:-1], labels)):
+            ttk.Label(dialog, text=label).grid(row=i, column=0, sticky='w', padx=12, pady=5)
+            e = ttk.Entry(dialog, width=48)
+            e.grid(row=i, column=1, sticky='ew', padx=12, pady=5)
+            e.insert(0, company.get(key, ''))
+            entries[key] = e
+        selected = [company.get('logo', '')]
+        preview = ttk.Label(dialog, text='Aucun logo')
+        preview.grid(row=6, column=1, pady=12)
+        def display_logo():
+            preview.configure(image='', text='Aucun logo')
+            if selected[0]:
+                try:
+                    with PILImage.open(selected[0]) as image:
+                        image.thumbnail((220, 100))
+                        preview.photo = ImageTk.PhotoImage(image.convert('RGBA'))
+                    preview.configure(image=preview.photo, text='')
+                except (OSError, ValueError):
+                    preview.configure(text='Logo indisponible')
+        def choose_logo():
+            path = filedialog.askopenfilename(parent=dialog, filetypes=[('Images PNG/JPEG', '*.png *.jpg *.jpeg')])
+            if not path: return
+            try:
+                with PILImage.open(path) as image:
+                    if image.format not in ('PNG', 'JPEG'): raise ValueError('Format non accepté')
+                    image.verify()
+                selected[0] = path
+                display_logo()
+            except Exception as exc:
+                messagebox.showerror('Logo', str(exc), parent=dialog)
+        def remove_logo():
+            selected[0] = ''
+            display_logo()
+        actions = ttk.Frame(dialog)
+        actions.grid(row=7, column=1, pady=8)
+        ttk.Button(actions, text='Importer / remplacer', command=choose_logo).pack(side='left', padx=4)
+        ttk.Button(actions, text='Supprimer', command=remove_logo).pack(side='left', padx=4)
+        display_logo()
+        def save():
+            data = {k: e.get().strip() for k, e in entries.items()}
+            if not data['nom']:
+                messagebox.showerror('Entreprise', 'Raison sociale obligatoire', parent=dialog)
+                return
+            try:
+                CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                data['logo'] = ''
+                if selected[0]:
+                    with PILImage.open(selected[0]) as image:
+                        image.thumbnail((1600, 1600))
+                        image = image.convert('RGBA')
+                        with tempfile.NamedTemporaryFile(dir=CONFIG.parent, suffix='.png', delete=False) as tmp:
+                            image.save(tmp, format='PNG')
+                            logo_path = Path(tmp.name)
+                    data['logo'] = str(logo_path)
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=CONFIG.parent, delete=False) as tmp:
+                    json.dump({**data, 'logo': Path(data['logo']).name if data['logo'] else ''}, tmp, ensure_ascii=False, indent=2)
+                    config_path = tmp.name
+                os.replace(config_path, CONFIG)
+                company.clear()
+                company.update(data)
+                dialog.destroy()
+            except Exception as exc:
+                messagebox.showerror('Entreprise', str(exc), parent=dialog)
+        ttk.Button(dialog, text='Enregistrer', command=save).grid(row=8, column=1, sticky='e', padx=12, pady=12)
+        ttk.Button(dialog, text='Annuler', command=dialog.destroy).grid(row=8, column=0, padx=12, pady=12)
+    def export():
+        folder = filedialog.askdirectory()
+        if not folder: return
+        try:
+            for key in tree.selection():
+                path = paths[key]; dest = Path(folder)/(path.stem+'.pdf')
+                if dest.exists(): raise FileExistsError(str(dest))
+                export_pdf(path,dest,company,root)
+        except Exception as exc: messagebox.showerror('Export',str(exc))
+    def view():
+        from report_detail import show_report
+        from recap_detail import show_recap
+        for key in tree.selection():
+            path=paths[key]
+            if path.name.startswith('VANWA-RECAP-'): show_recap(window,root,path)
+            else: show_report(window,load_report(path))
+    buttons=ttk.Frame(window, padding=10); buttons.pack(fill='x')
+    for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export)]: ttk.Button(buttons,text=label,command=action).pack(side='left')
+    status=tk.StringVar(); ttk.Label(window,textvariable=status).pack(fill='x')
+    query.trace_add('write',refresh); refresh(); window.mainloop()
+
+if __name__ == '__main__': main()
