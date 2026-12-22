@@ -87,6 +87,7 @@ def create_report(
     detail,
     client="",
     technician="",
+    virtual_metrics=None,
 ):
     if type(primary) is not bool:
         raise ValueError("Identification système invalide")
@@ -138,6 +139,8 @@ def create_report(
                 report['technical_metrics']['system_uuid'] = {'status': 'measured', 'value': str(ident)}
         except (ValueError, TypeError):
             pass
+    if virtual_metrics is not None:
+        report["virtual_hdd_metrics"] = dict(virtual_metrics)
     validate_report(report)
     return report
 
@@ -264,6 +267,22 @@ def validate_report(report):
 
         if report["schema_version"] == 2:
             validate_metrics(report["technical_metrics"], support)
+
+        if "virtual_hdd_metrics" in report:
+            m = report["virtual_hdd_metrics"]
+            if support["technology"] != "HDD" or operation["result"] != "SIMULATION":
+                raise ValueError("Mesures virtuelles hors contexte")
+            if not isinstance(m, dict) or set(m) != {"capacity", "written", "verified", "write_errors", "sync_errors", "verification_errors", "elapsed", "state", "detail"}:
+                raise ValueError("Mesures virtuelles invalides")
+            if any(type(m[k]) is not int for k in ("capacity", "written", "verified", "write_errors", "sync_errors", "verification_errors")):
+                raise ValueError("Compteurs virtuels invalides")
+            if m["capacity"] != 32*1024*1024 or m["written"] != m["capacity"] or m["verified"] != m["capacity"] or m["state"] != "completed":
+                raise ValueError("Recette virtuelle incomplete")
+            if any(m[k] != 0 for k in ("write_errors", "sync_errors", "verification_errors")):
+                raise ValueError("Erreurs virtuelles")
+            import math
+            if type(m["elapsed"]) not in (int, float) or not math.isfinite(m["elapsed"]) or m["elapsed"] < 0 or not isinstance(m["detail"], str):
+                raise ValueError("Duree virtuelle invalide")
 
         intervention = report["intervention"]
 
