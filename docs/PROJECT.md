@@ -58,3 +58,13 @@ Identical content is a no-op; version ordering is not implemented. Interrupted
 transactions require explicit recovery; filesystem corruption is not recoverable
 by this mechanism.
 Physical USB qualification remains required.
+
+P03.8k3d: bundle Linux x86-64 wheels for CPython 3.10–3.14 in the combined
+Windows payload. Offline installation on a clean CPython 3.14 environment was
+qualified locally; other Python versions still need execution qualification.
+P03.8k3e: combined ISO/Manager data-partition preparation via the optional third
+argument to prepare-data.sh. Validate the combined payload and offline wheels
+before copying, preserve user directories, refuse different ISO or existing
+Manager, allow an identical ISO on retry, and avoid global sync. The bootable
+ISO remains a separate image; the Manager is placed on the writable partition.
+Physical USB and Windows desktop acceptance remain required.

@@ -18,7 +18,7 @@ ENTRIES = ('Manager', 'Runtime', 'LICENSE', 'NOTICE',
 TRANSACTION = ".vanwa-manager-update"
 
 
-def usb_identity(root):
+def usb_identity(root, *, require_marker=True):
     info = json.loads(subprocess.check_output([
         'findmnt', '--json', '--mountpoint', str(root),
         '--output', 'TARGET,SOURCE,FSTYPE,OPTIONS,MAJ:MIN'], text=True))['filesystems']
@@ -38,9 +38,9 @@ def usb_identity(root):
                              Path('/sys/class/block', parent).resolve(strict=True).parts):
         raise ValueError('USB partition required')
     marker = root / ('.vanwa-recette' if label == 'VANWA_DATA' else '.thorinux-recette')
-    if marker.is_symlink() or not marker.is_file():
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()) or (require_marker and not marker.is_file()):
         raise ValueError('Prepared Vanwa partition required')
-    return (mount['maj:min'], str(device), root.stat().st_dev, root.stat().st_ino)
+    return (mount['maj:min'], str(device), root.stat().st_dev, root.stat().st_ino, marker.name)
 
 
 def digest(path):

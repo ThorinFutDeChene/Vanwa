@@ -75,3 +75,17 @@ Run `Vanwa-Manager-Windows.cmd` or `sh Vanwa-Manager-Linux.sh`.
 Linux requires system Python/Tk; if Python packages are missing, provide compatible
 wheels in `Runtime/Linux/wheels` or explicitly set `VANWA_ALLOW_NETWORK=1`.
 Windows runtime and actual USB operation still require target-system qualification.
+
+To prepare a fresh data partition with both the bootable ISO and the Manager,
+extract the combined `Vanwa-Portable-windows-latest` workflow artifact locally,
+then run:
+
+    bash scripts/prepare-data.sh /path/to/Vanwa.iso /path/to/mount /path/to/combined-payload
+
+This mode requires the Windows runtime and Linux wheels for CPython 3.10–3.14
+(x86-64). It verifies the ISO and copies only the Manager's owned components;
+existing user data is preserved. An identical existing ISO can be reused after a
+failed Manager install; a different ISO or existing Manager is refused. Use the
+explicit Manager update/recovery commands above for an existing installation.
+The two-argument ISO-only command remains available. The partition must already
+be mounted and provisioned with the boot manager; no formatting is performed.

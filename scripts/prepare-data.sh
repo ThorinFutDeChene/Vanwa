@@ -2,7 +2,10 @@
 # Copies the ISO onto an already provisioned boot-manager data partition.
 # No formatting, repartitioning, firmware writes, or raw device writes.
 set -euo pipefail
-[[ $# == 2 ]] || { echo "Usage: $0 /chemin/ISO /point/de/montage/VANWA_DATA"; exit 1; }
+if [[ $# == 3 ]]; then
+    exec python3 "$(dirname "$(realpath "$0")")/prepare-data.py" "$@"
+fi
+[[ $# == 2 ]] || { echo "Usage: $0 /chemin/ISO /point/de/montage/VANWA_DATA [/chemin/Manager-portable]"; exit 1; }
 iso=$(realpath "$1"); dest=$(realpath "$2")
 [[ -f "$iso" && "$iso" == *.iso ]] || exit 1
 mountpoint -q "$dest" || { echo 'Point de montage requis'; exit 1; }
@@ -25,5 +28,5 @@ if [[ "$(lsblk -ndo LABEL "$src")" == TDE_DATA ]]; then
 else
     touch "$dest/.vanwa-recette"
 fi
-sync
+sync -f "$dest"
 echo "ISO copié ; certificats conservés."
