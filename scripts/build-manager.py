@@ -16,6 +16,24 @@ MODULES = (
 )
 
 
+def download_linux_wheels(destination):
+    wheels = destination / 'Runtime/Linux/wheels'
+    wheels.mkdir(parents=True, exist_ok=True)
+    for version in ('310', '311', '312', '313', '314'):
+        subprocess.run([
+            sys.executable, '-m', 'pip', 'download',
+            '--disable-pip-version-check',
+            '--only-binary=:all:',
+            '--platform', 'manylinux_2_28_x86_64',
+            '--platform', 'manylinux2014_x86_64',
+            '--implementation', 'cp',
+            '--python-version', version,
+            '--abi', 'cp' + version,
+            '--dest', str(wheels),
+            '-r', str(destination / 'Manager/requirements-manager.txt'),
+        ], check=True)
+
+
 def assemble(destination, windows=False):
     destination = Path(destination).resolve()
     if destination.exists():
@@ -54,6 +72,8 @@ def assemble(destination, windows=False):
         (runtime / f'python{version}._pth').write_text(paths, encoding='ascii')
         subprocess.run([str(runtime / 'python.exe'), '-B', str(manager / 'manager.py'), '--self-test'],
                        cwd=destination.parent, check=True)
+    if windows:
+        download_linux_wheels(destination)
     return destination
 
 
