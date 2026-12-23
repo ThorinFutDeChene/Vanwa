@@ -10,6 +10,27 @@ work=$(mktemp -d /var/tmp/vanwa-build.XXXXXXXX)
 cleanup() {
     local rc=$?
     trap - EXIT
+
+    if [[ $rc -ne 0 ]]; then
+        diagnostic="$project/dist/build-failure-$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$diagnostic"
+
+        for logfile in             "$work/root/var/log/dpkg.log"             "$work/root/var/log/apt/term.log"             "$work/root/var/log/apt/history.log"
+        do
+            if [[ -f "$logfile" ]]; then
+                cp "$logfile" "$diagnostic/"
+            fi
+        done
+
+        ps -eo pid,ppid,stat,etime,wchan:32,args             > "$diagnostic/processes.txt"
+
+        if [[ -n ${SUDO_UID:-} ]]; then
+            chown -R "$SUDO_UID:$SUDO_GID" "$diagnostic"
+        fi
+
+        echo "Diagnostics conserves : $diagnostic"
+    fi
+
     if umount -R "$work/root" 2>/dev/null || ! findmnt -rn -o TARGET | grep -q "^$work/root/"; then
         rm -rf -- "$work"
     else

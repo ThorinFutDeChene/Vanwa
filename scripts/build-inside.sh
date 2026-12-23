@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends live-build ca-certificates xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin isolinux syslinux-common
+export LC_ALL=C.UTF-8
+export LANG=C.UTF-8
+
+# Prevent services from starting inside the build chroot.
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
+chmod 0755 /usr/sbin/policy-rc.d
+
+cat > /etc/apt/apt.conf.d/99-vanwa-build <<'EOF'
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
+Dpkg::Use-Pty "0";
+EOF
+
+echo "===== APT UPDATE ====="
+timeout --kill-after=30s 600s apt-get update
+
+echo "===== BUILD DEPENDENCIES ====="
+timeout --kill-after=30s 1200s apt-get install -y --no-install-recommends live-build ca-certificates xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin isolinux syslinux-common
 mkdir -p /build
 cd /build
+echo "===== LIVE BUILD CONFIGURATION ====="
 lb config --mode debian --distribution trixie --architectures amd64 --binary-images iso-hybrid --iso-volume VANWA --bootloaders "syslinux grub-efi" --uefi-secure-boot enable --archive-areas "main contrib non-free-firmware" --debian-installer none --apt-recommends true --bootappend-live "boot=live components username=vanwa locales=fr_FR.UTF-8 keyboard-layouts=fr"
 mkdir -p config/package-lists config/includes.chroot/opt/vanwa config/includes.chroot/etc/systemd/system config/includes.chroot/usr/local/bin config/includes.chroot/etc/xdg/openbox config/hooks/live
 cat > config/package-lists/desktop.list.chroot <<'EOF'
@@ -103,6 +121,7 @@ systemctl enable NetworkManager.service
 systemctl enable vanwa-data.service
 EOF
 chmod +x config/hooks/live/0100-vanwa.hook.chroot
+echo "===== LIVE BUILD START ====="
 lb build
 test -s live-image-amd64.hybrid.iso
 cp live-image-amd64.hybrid.iso /out/Vanwa-v0.1.0-dev3-amd64.iso
