@@ -125,3 +125,15 @@ P05.2 native ATA backend:
 - GUI and privileged worker integration remain disabled.
 - Persistent recovery-store implementation and physical acceptance
   remain required.
+
+P05.3 native NVMe backend:
+- Sanitize Block Erase, Crypto Erase and Overwrite.
+- Format User Data Erase and Crypto Erase.
+- Local PCIe single-controller, single-namespace policy.
+- Controller and namespace identity revalidation.
+- Preserve LBA format and protection information.
+- Decode Sanitize status and reject stale completion evidence.
+- No automatic destructive retry.
+- Unknown erased-byte measurements remain unknown.
+- Native execution mocked during automated qualification.
+- Physical qualification and privileged worker integration pending.
