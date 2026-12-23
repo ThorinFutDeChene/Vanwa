@@ -57,8 +57,11 @@ Build a source-only Linux payload with `python3 scripts/build-manager.py`.
 On Windows with full CPython 3.12 (including Tcl/Tk), build the combined
 payload with `python scripts/build-manager.py --windows`. The Windows build
 requires network access to acquire dependencies; the resulting runtime does not.
-Copy the payload contents to the USB data partition without overwriting existing
-`certificat` or `configuration` directories. USB provisioning is not yet automated.
+For a first installation on an already prepared, mounted VANWA_DATA or TDE_DATA
+USB partition, use `python3 scripts/install-manager.py /path/to/combined-payload /path/to/mount`.
+The installer verifies copied files and refuses existing Manager files; it never
+formats the partition or copies `certificat` or `configuration` from the payload.
+Updates of existing installations are not yet supported.
 Run `Vanwa-Manager-Windows.cmd` or `sh Vanwa-Manager-Linux.sh`.
 Linux requires system Python/Tk; if Python packages are missing, provide compatible
 wheels in `Runtime/Linux/wheels` or explicitly set `VANWA_ALLOW_NETWORK=1`.

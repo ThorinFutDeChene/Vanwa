@@ -48,3 +48,8 @@ P03.8k — Manager portability (cross-cutting; before final P03.8h / P03.9):
 Final P03.8h qualification and P03.9 ISO remain gated by these items and
 physical engine qualification. SATA SSD and NVMe physical engines are not
 qualified by the Manager distribution work.
+
+P03.8k3b: fresh Manager installation on a prepared FAT32/exFAT USB data
+partition, with exclusive file creation, SHA-256 readback and collision refusal.
+Existing installations require the separate P03.8k3c update mechanism.
+Physical USB qualification remains required.
