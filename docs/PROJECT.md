@@ -158,3 +158,13 @@ Reject native results with unexpected methods or operation plans.
 Filesystems unable to enforce private recovery storage are refused.
 Recovery records are not automatically reused for destructive commands.
 Physical acceptance and operator recovery workflow remain pending.
+
+P05 Live SSD integration:
+- Dedicated privileged SSD worker and unprivileged client.
+- Explicit two-stage preparation and operation confirmation.
+- Revalidate confirmed plan before native execution.
+- Persistent ATA recovery store supplied by protected storage.
+- Validate physical results and indeterminate progress.
+- Existing HDD worker remains unchanged.
+- Worker is not yet registered in sudoers or enabled in the GUI.
+- Automated protocol qualification uses mocked native engines.
