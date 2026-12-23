@@ -117,7 +117,7 @@ def verify_path(fd, disk):
 
 
 @contextmanager
-def inspect_exclusive(disk):
+def inspect_exclusive(disk, *, expose_fd=False):
     """Hold an exclusive read-only namespace/device descriptor.
 
     This is preflight evidence, not authorization to erase.
@@ -166,7 +166,7 @@ def inspect_exclusive(disk):
 
         identity, capacity, sector = geometry
 
-        yield SSDPreflight(
+        evidence = SSDPreflight(
             path=disk.path,
             major_minor=identity,
             serial=disk.serial,
@@ -176,6 +176,11 @@ def inspect_exclusive(disk):
             capabilities=capabilities,
             scope=scope,
         )
+
+        if expose_fd:
+            yield fd, evidence
+        else:
+            yield evidence
 
     finally:
         os.close(fd)

@@ -112,3 +112,16 @@ and confirmed firmware completion. Unknown completion cannot
 produce a successful result. Monitoring interruption does not
 imply that the firmware stopped. Never retry automatically.
 The native execution backend remains disabled.
+
+P05.2 native ATA backend:
+- Sanitize Block Erase, Crypto Scramble and Overwrite.
+- Secure Erase and Enhanced Secure Erase supervision.
+- Native commands bound to an inherited exclusive descriptor.
+- Persistent password recovery storage required before ATA Security
+  activation.
+- No automatic destructive retry.
+- No invented erased-byte measurements.
+- Native command tests use mocked subprocesses.
+- GUI and privileged worker integration remain disabled.
+- Persistent recovery-store implementation and physical acceptance
+  remain required.
