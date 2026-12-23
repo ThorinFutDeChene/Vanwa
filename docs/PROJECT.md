@@ -105,3 +105,10 @@ Select a supported native method from SSD preflight evidence.
 Distinguish command acceptance, running, confirmed completion,
 failure and unknown state. Unmeasured erased bytes remain unknown.
 Native destructive execution is not enabled by this checkpoint.
+
+P05.2b: ATA Sanitize status interpretation and supervision.
+Distinguish native acceptance, running, failure, stale success
+and confirmed firmware completion. Unknown completion cannot
+produce a successful result. Monitoring interruption does not
+imply that the firmware stopped. Never retry automatically.
+The native execution backend remains disabled.
