@@ -68,3 +68,8 @@ before copying, preserve user directories, refuse different ISO or existing
 Manager, allow an identical ISO on retry, and avoid global sync. The bootable
 ISO remains a separate image; the Manager is placed on the writable partition.
 Physical USB and Windows desktop acceptance remain required.
+
+P05.1a: read-only native ATA and NVMe capability discovery.
+Device identity is checked before and after native interrogation.
+Automated tests mock native commands.
+Physical SSD erasure remains disabled.
