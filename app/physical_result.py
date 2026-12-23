@@ -1,0 +1,171 @@
+"""Common physical erasure result contract."""
+
+from dataclasses import dataclass, asdict
+from math import isfinite
+
+from ata_physical import ATAResult
+from nvme_backend import NVMeResult
+
+
+TERMINAL_STATES = frozenset({
+    "completed",
+    "failed",
+    "unknown",
+    "cancelled",
+})
+
+
+@dataclass(frozen=True)
+class PhysicalResult:
+    technology: str
+    method: str
+    capacity: int
+    state: str
+    elapsed: float
+    native_return_code: int | None
+    completion_confirmed: bool
+    verification_method: str
+    bytes_erased: int | None
+    bytes_verified: int | None
+    detail: str
+
+    @property
+    def successful(self):
+        return (
+            self.state == "completed"
+            and self.completion_confirmed is True
+            and bool(self.verification_method.strip())
+        )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def validate(result):
+    if not isinstance(result, PhysicalResult):
+        raise ValueError("Invalid physical result")
+
+    if result.technology not in ("HDD", "SSD", "NVMe"):
+        raise ValueError("Invalid technology")
+
+    if result.state not in TERMINAL_STATES:
+        raise ValueError("Non-terminal result")
+
+    if type(result.capacity) is not int or result.capacity <= 0:
+        raise ValueError("Invalid capacity")
+
+    if (
+        type(result.elapsed) not in (int, float)
+        or not isfinite(result.elapsed)
+        or result.elapsed < 0
+    ):
+        raise ValueError("Invalid elapsed time")
+
+    if type(result.completion_confirmed) is not bool:
+        raise ValueError("Invalid completion evidence")
+
+    if result.native_return_code is not None:
+        if type(result.native_return_code) is not int:
+            raise ValueError("Invalid native return code")
+
+    for value in (result.bytes_erased, result.bytes_verified):
+        if value is not None and (
+            type(value) is not int
+            or not 0 <= value <= result.capacity
+        ):
+            raise ValueError("Invalid byte measurement")
+
+    if result.state == "completed":
+        if not result.successful or not result.method.strip():
+            raise ValueError("Unconfirmed physical completion")
+
+        if result.technology in ("SSD", "NVMe"):
+            if result.native_return_code != 0:
+                raise ValueError("Native command not successful")
+
+        if result.technology == "HDD":
+            if (
+                result.bytes_erased != result.capacity
+                or result.bytes_verified != result.capacity
+            ):
+                raise ValueError("Incomplete HDD verification")
+
+    elif result.completion_confirmed:
+        raise ValueError("Contradictory completion evidence")
+
+    return result
+
+
+def from_native(native, disk, elapsed):
+    if disk.kind == "SSD":
+        expected = ATAResult
+    elif disk.kind == "NVMe":
+        expected = NVMeResult
+    else:
+        raise ValueError("Unsupported native result")
+
+    if not isinstance(native, expected):
+        raise ValueError("Native result technology mismatch")
+
+    plan = native.plan
+
+    if (
+        plan.path != disk.path
+        or plan.serial != disk.serial
+        or plan.major_minor != disk.major_minor
+        or plan.capacity != disk.size
+    ):
+        raise ValueError("Native result identity mismatch")
+
+    result = PhysicalResult(
+        technology=disk.kind,
+        method=plan.method,
+        capacity=disk.size,
+        state=native.state.value,
+        elapsed=elapsed,
+        native_return_code=native.native_return_code,
+        completion_confirmed=native.completion_confirmed,
+        verification_method=native.verification_method,
+        bytes_erased=native.bytes_erased,
+        bytes_verified=None,
+        detail=native.detail,
+    )
+
+    return validate(result)
+
+
+def report_measurements(result):
+    validate(result)
+
+    def quantity(value):
+        return {
+            "value": value,
+            "availability": (
+                "measured" if value is not None
+                else "unavailable"
+            ),
+        }
+
+    erased = result.bytes_erased
+
+    percentage = (
+        100 * erased / result.capacity
+        if erased is not None else None
+    )
+
+    return {
+        "technology": result.technology,
+        "method": result.method,
+        "simulation": False,
+        "state": result.state,
+        "completion_confirmed": result.completion_confirmed,
+        "verification_method": result.verification_method,
+        "native_return_code": quantity(
+            result.native_return_code
+        ),
+        "capacity": quantity(result.capacity),
+        "bytes_erased": quantity(erased),
+        "bytes_verified": quantity(result.bytes_verified),
+        "percent_erased": quantity(percentage),
+        "elapsed_seconds": quantity(result.elapsed),
+    }

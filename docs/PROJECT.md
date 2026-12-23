@@ -137,3 +137,14 @@ P05.3 native NVMe backend:
 - Unknown erased-byte measurements remain unknown.
 - Native execution mocked during automated qualification.
 - Physical qualification and privileged worker integration pending.
+
+P05.4-P05.6 integration foundation:
+- Common HDD, ATA SSD and NVMe physical result contract.
+- Unified physical engine dispatch.
+- Validate native operation identity and completion evidence.
+- Preserve unavailable firmware measurements as null.
+- Distinguish measured erasure percentage from firmware progress.
+- Root and Live environment required.
+- Existing GUI and privileged worker restrictions preserved.
+- Native report-schema integration and worker registration pending.
+- Persistent ATA recovery storage and physical acceptance pending.
