@@ -99,3 +99,9 @@ sector geometry, native capabilities and NVMe scope.
 An exclusive namespace descriptor does not lock the entire
 NVMe controller or subsystem. Native physical erasure remains
 disabled and requires additional execution-time safeguards.
+
+P05.2a: ATA physical operation planning and result validation.
+Select a supported native method from SSD preflight evidence.
+Distinguish command acceptance, running, confirmed completion,
+failure and unknown state. Unmeasured erased bytes remain unknown.
+Native destructive execution is not enabled by this checkpoint.
