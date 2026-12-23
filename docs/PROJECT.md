@@ -92,3 +92,10 @@ observations and repeat protected-device checks.
 Native commands are mocked in automated tests.
 Evidence collection does not constitute exclusive locking or
 physical erasure authorization.
+
+P05.1b4: exclusive read-only SSD preflight restricted to root
+in Vanwa Live. Verify block device identity, path, capacity,
+sector geometry, native capabilities and NVMe scope.
+An exclusive namespace descriptor does not lock the entire
+NVMe controller or subsystem. Native physical erasure remains
+disabled and requires additional execution-time safeguards.
