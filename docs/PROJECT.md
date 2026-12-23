@@ -85,3 +85,10 @@ namespace inventories, controller serial and selected namespace identity.
 Namespace ID is not inferred from the Linux device name.
 This checkpoint validates supplied evidence only; native evidence
 collection and physical execution remain separate.
+
+P05.1b3: collect native NVMe controller identity, kernel NSID,
+active and allocated namespace inventories. Require two consistent
+observations and repeat protected-device checks.
+Native commands are mocked in automated tests.
+Evidence collection does not constitute exclusive locking or
+physical erasure authorization.
