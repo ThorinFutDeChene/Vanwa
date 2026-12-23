@@ -73,3 +73,8 @@ P05.1a: read-only native ATA and NVMe capability discovery.
 Device identity is checked before and after native interrogation.
 Automated tests mock native commands.
 Physical SSD erasure remains disabled.
+
+P05.1b1: separate read-only SSD probe authorization from physical
+execution authorization. Native qualification blockers can be bypassed
+only for read-only capability discovery. All other protection blockers
+remain effective. Physical SSD erasure remains disabled.

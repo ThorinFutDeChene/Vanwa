@@ -6,7 +6,7 @@ import subprocess
 
 from ata import parse_identify
 from nvme_caps import parse_controller
-from execution_guard import authorize_execution
+from execution_guard import authorize_probe
 from core import fixtures
 
 
@@ -39,7 +39,7 @@ def probe_capabilities(disk):
     else:
         raise ValueError("Unsupported SSD technology")
 
-    authorize_execution(disk)
+    authorize_probe(disk)
 
     result = subprocess.run(
         command,
@@ -50,6 +50,6 @@ def probe_capabilities(disk):
         env={**os.environ, "LC_ALL": "C"},
     )
 
-    authorize_execution(disk)
+    authorize_probe(disk)
 
     return parser(result.stdout)

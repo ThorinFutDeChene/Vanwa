@@ -33,7 +33,7 @@ class SSDCapabilitiesTests(unittest.TestCase):
 
         for name, patcher in (
             ("fixtures", patch.object(probe, "fixtures", return_value=[])),
-            ("guard", patch.object(probe, "authorize_execution")),
+            ("guard", patch.object(probe, "authorize_probe")),
             ("runner", patch.object(probe.subprocess, "run")),
         ):
             setattr(self, name, patcher.start())
