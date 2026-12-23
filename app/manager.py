@@ -1,5 +1,8 @@
 """Read-only document manager and printable PDF export."""
 import json
+
+import PIL._tkinter_finder
+import PIL._imagingtk
 import hashlib
 import os
 import sys

@@ -1,9 +1,38 @@
 #!/usr/bin/env bash
-# Build inside a Debian 13 container from Ubuntu without modifying host disks.
+# Native Debian live-build in an isolated debootstrap chroot, no Docker.
 set -euo pipefail
-cd "$(dirname "$(realpath "$0")")/.."
-project="$PWD"
-command -v docker >/dev/null || { echo "Installer Docker sur Ubuntu (sudo apt install docker.io)."; exit 1; }
+project=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
+if [[ $EUID != 0 ]]; then exec sudo -- bash "$0" "$@"; fi
+[[ $(uname -m) == x86_64 ]] || { echo 'Hote amd64 requis'; exit 1; }
+command -v debootstrap >/dev/null || { echo 'Installer debootstrap : sudo apt install debootstrap'; exit 1; }
 mkdir -p "$project/dist"
-echo "Construction Debian Live amd64 de RECETTE (simulation uniquement)."
-docker run --rm --privileged -v "$project:/src:ro" -v "$project/dist:/out" debian:13   bash /src/scripts/build-inside.sh
+work=$(mktemp -d /var/tmp/vanwa-build.XXXXXXXX)
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if umount -R "$work/root" 2>/dev/null || ! findmnt -rn -o TARGET | grep -q "^$work/root/"; then
+        rm -rf -- "$work"
+    else
+        echo "Montages encore actifs : $work" >&2
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# The private mount namespace prevents build mounts propagating to the host.
+export VANWA_BUILD_PROJECT="$project" VANWA_BUILD_WORK="$work"
+unshare --mount --propagation private bash -euo pipefail -c '
+    root="$VANWA_BUILD_WORK/root"
+    debootstrap --arch=amd64 trixie "$root" https://deb.debian.org/debian
+    mkdir -p "$root"/{src,out,dev,proc,sys}
+    mount --bind "$VANWA_BUILD_PROJECT" "$root/src"
+    mount -o remount,bind,ro "$root/src"
+    mount --bind "$VANWA_BUILD_PROJECT/dist" "$root/out"
+    mount -t proc proc "$root/proc"
+    mount --rbind /dev "$root/dev"
+    mount --make-rslave "$root/dev"
+    mount -t sysfs -o ro sysfs "$root/sys"
+    chroot "$root" /bin/bash /src/scripts/build-inside.sh
+'
+if [[ -n ${SUDO_UID:-} ]]; then chown "$SUDO_UID:$SUDO_GID" "$project/dist"/Vanwa-*.iso* "$project/dist/iso-boot-report.txt"; fi

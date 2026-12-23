@@ -461,6 +461,18 @@ def save_document(
         os.close(root_fd)
 
 
+def portable_regular(path):
+    """Reject Windows junctions, symlinks and non-regular documents."""
+    path = Path(path).absolute()
+    for component in (path, *path.parents):
+        info = component.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Lien ou point de reanalyse interdit")
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("Document non regulier")
+    return path
+
+
 def load_document(
     path,
     *,
@@ -475,12 +487,14 @@ def load_document(
     if path.suffix != ".json":
         raise ValueError("Extension JSON obligatoire")
 
-    directory_fd = open_directory_chain(path.parent)
-
-    try:
-        payload = read_regular_at(directory_fd, path.name)
-    finally:
-        os.close(directory_fd)
+    if os.name == "nt":
+        payload = portable_regular(path).read_bytes()
+    else:
+        directory_fd = open_directory_chain(path.parent)
+        try:
+            payload = read_regular_at(directory_fd, path.name)
+        finally:
+            os.close(directory_fd)
 
     document = deserialize(payload.decode("utf-8"))
 
@@ -500,6 +514,14 @@ def list_documents(root, accepts):
 
     root = Path(root)
     paths = []
+    if os.name == "nt":
+        for path in root.glob("*/*.json"):
+            try:
+                if accepts(path.name):
+                    paths.append(portable_regular(path))
+            except (OSError, ValueError):
+                continue
+        return sorted(paths, reverse=True)
 
     try:
         root_fd = open_directory_chain(root)

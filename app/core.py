@@ -1,7 +1,7 @@
 """Domain model and non-destructive discovery. No shell command interpolation."""
 from dataclasses import dataclass, field
 from pathlib import Path
-import json, os, subprocess, time, uuid, datetime as dt, stat, struct, fcntl
+import json, os, subprocess, time, uuid, datetime as dt, stat, struct
 
 from identity import VERSION, REPORT_PREFIX
 from boot_protection import identify_protection
