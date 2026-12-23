@@ -3,8 +3,7 @@
 from dataclasses import dataclass, asdict
 from math import isfinite
 
-from ata_physical import ATAResult
-from nvme_backend import NVMeResult
+
 
 
 TERMINAL_STATES = frozenset({
@@ -57,7 +56,7 @@ def validate(result):
             raise ValueError("Invalid result text")
 
     if result.technology in ("SSD", "NVMe"):
-        from policy import ATA_PRIORITY, NVME_PRIORITY
+        from native_methods import ATA_PRIORITY, NVME_PRIORITY
 
         methods = (
             ATA_PRIORITY if result.technology == "SSD"
@@ -123,6 +122,8 @@ def validate(result):
 
 
 def from_native(native, disk, elapsed):
+    from ata_physical import ATAResult
+    from nvme_backend import NVMeResult
     if disk.kind == "SSD":
         expected = ATAResult
     elif disk.kind == "NVMe":

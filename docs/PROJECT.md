@@ -168,3 +168,16 @@ P05 Live SSD integration:
 - Existing HDD worker remains unchanged.
 - Worker is not yet registered in sudoers or enabled in the GUI.
 - Automated protocol qualification uses mocked native engines.
+
+P05 native GUI and report integration:
+- Live admission for SATA SSD and NVMe devices.
+- Explicit confirmation of the native method.
+- Separate privileged SSD worker authorization.
+- Native SSD results integrated into JSON schema v2.
+- Unknown native measurements remain unavailable.
+- Indeterminate results cannot establish successful erasure.
+- Portable Manager includes native report validation.
+- Documentary validation remains independent of Linux hardware engines.
+- Native engine imports are deferred to physical execution conversion.
+- Historical HDD and simulation report compatibility preserved.
+- Hardware acceptance remains mandatory.

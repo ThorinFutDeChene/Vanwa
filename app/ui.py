@@ -17,6 +17,7 @@ from computer_identity import (
 )
 from recipe_bridge import execute_recipe, method_label, recipe_decision
 from batch_progress import BatchProgress
+from live_admission import admissible, physical_method_label
 from batch_control import BatchControl
 from progress_clock import ProgressClock
 from shutdown_control import (
@@ -90,7 +91,7 @@ class App:
         self.label(h,"Utilitaire autonome d’effacement sécurisé",12,MUTED).pack(anchor="w")
         self.label(head,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(side="right")
         tk.Frame(outer,height=2,bg=COPPER).pack(fill="x",pady=12)
-        self.label(outer,"LIVE — EFFACEMENT IRREVERSIBLE HDD" if self.physical_mode else "RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
+        self.label(outer,"LIVE — EFFACEMENT IRREVERSIBLE" if self.physical_mode else "RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
         self.body=tk.Frame(outer,bg=BG); self.body.pack(fill="both",expand=True)
         self.home()
         self.root.after(70,self.poll)
@@ -120,12 +121,12 @@ class App:
         for c,title,w in zip(columns,("Support","Type","Capacité","N° de série","État","Méthode" if self.physical_mode else "Méthode simulée"),(150,65,75,135,150,240)):
             self.tree.heading(c,text=title); self.tree.column(c,width=w,minwidth=60)
         for i,d in enumerate(self.disks):
-            self.tree.insert("", "end",iid=str(i),values=(d.model,d.kind,f"{d.size/1e9:.0f} Go",d.serial,d.blocked or ("HDD physique" if self.physical_mode else "Disponible en simulation"),method_label(d)))
+            self.tree.insert("", "end",iid=str(i),values=(d.model,d.kind,f"{d.size/1e9:.0f} Go",d.serial,("Admissible" if admissible(d) else d.blocked or "Bloque") if self.physical_mode else d.blocked or "Disponible en simulation",physical_method_label(d) if self.physical_mode else method_label(d)))
         self.tree.pack(fill="both",expand=True,pady=5)
         self.label(self.body,"Sélection multiple : Ctrl + clic. Les supports bloqués ne sont jamais traités.",10,MUTED).pack(anchor="w")
         line=tk.Frame(self.body,bg=BG); line.pack(fill="x",pady=8)
         self.label(line,"Client").pack(side="left"); self.client=tk.Entry(line,width=19); self.client.pack(side="left",padx=6)
-        self.label(self.body,"Méthode : écrasement et relecture HDD" if self.physical_mode else "Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
+        self.label(self.body,"Méthode physique selon la technologie du support" if self.physical_mode else "Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
         self.label(self.body,"Support Vanwa exclu de l’inventaire • Rapports techniques JSON",11,"#74C69D").pack(anchor="w",pady=4)
         actions=tk.Frame(self.body,bg=BG); actions.pack(fill="x",pady=8)
         self.button(actions,"Actualiser",self.home).pack(side="left")
@@ -137,7 +138,7 @@ class App:
                 self.toggle_inventory,
             ).pack(side="left", padx=4)
         self.button(actions,"Historique des certificats",self.history).pack(side="left",padx=8)
-        self.button(actions,"EFFACER LES HDD" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
+        self.button(actions,"EFFACER LES SUPPORTS" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
     def toggle_inventory(self):
         if self.live_mode:
             self.inventory = True
@@ -154,13 +155,13 @@ class App:
 
     def confirm(self):
         ds=[self.disks[int(x)] for x in self.tree.selection()]
-        if self.physical_mode and any(d.kind != "HDD" or d.transport not in ("ata", "sata") for d in ds):
-            return messagebox.showerror("Support", "Seuls les HDD ATA/SATA sont qualifies.")
+        if self.physical_mode and any(not admissible(d) for d in ds):
+            return messagebox.showerror("Support", "Support physique non admissible.")
         if not ds: return messagebox.showwarning("Sélection","Sélectionne au moins un support.")
-        if any(not recipe_decision(d).allowed for d in ds): return messagebox.showerror("Support protégé","Un support sélectionné est bloqué.")
+        if not self.physical_mode and any(not recipe_decision(d).allowed for d in ds): return messagebox.showerror("Support protégé","Un support sélectionné est bloqué.")
         try: validate_destination(self.output)
         except OSError as e: return messagebox.showerror("Certificats",str(e))
-        if not messagebox.askyesno("Confirmation 1/2",("EFFACER DEFINITIVEMENT :\n" if self.physical_mode else "Simuler le traitement de :\n")+"\n".join(f"{d.model} — {d.serial}\n{method_label(d)}" for d in ds)): return
+        if not messagebox.askyesno("Confirmation 1/2",("EFFACER DEFINITIVEMENT :\n" if self.physical_mode else "Simuler le traitement de :\n")+"\n".join(f"{d.model} — {d.serial}\n{physical_method_label(d) if self.physical_mode else method_label(d)}" for d in ds)): return
         primaries={}
         for d in ds:
             if any(primaries.values()):
@@ -300,7 +301,8 @@ class App:
 
         if not messagebox.askyesno(
             "Interruption",
-            "Interrompre le lot de simulations ?\n\n"
+            "Interrompre le traitement ?\n\n"
+            "Une operation firmware deja lancee peut continuer.\n\n"
             "Les supports déjà terminés conserveront "
             "leurs résultats.",
         ):
@@ -366,13 +368,19 @@ class App:
                 detail = ""
                 path = None
                 physical_metrics = None
+                native_metrics = None
+                active_method = (
+                    physical_method_label(d)
+                    if getattr(self, "physical_mode", False)
+                    else method_label(d)
+                )
 
                 def progress(p, phase):
                     batch.update(d.path, p)
 
                     publish(
                         f"Support {index}/{len(ds)} — {d.model}\n"
-                        f"{method_label(d)}\n"
+                        f"{active_method}\n"
                         f"{phase}"
                     )
 
@@ -386,11 +394,67 @@ class App:
                     storage_guard.check()
 
                     if getattr(self, "physical_mode", False):
-                        from live_client import execute
-                        from hdd_measurements import STATES
-                        physical_metrics = execute(d, progress, self.batch_control.cancelled)
-                        result = STATES[physical_metrics["state"]]
-                        detail = physical_metrics["detail"]
+                        if d.kind == "HDD":
+                            from live_client import execute
+                            from hdd_measurements import STATES
+
+                            physical_metrics = execute(
+                                d, progress,
+                                self.batch_control.cancelled
+                            )
+
+                            result = STATES[physical_metrics["state"]]
+                            detail = physical_metrics["detail"]
+
+                        else:
+                            from live_ssd_client import execute
+                            from native_report import NATIVE_STATES
+
+                            def confirm_native(plan):
+                                nonlocal active_method
+
+                                active_method = plan["method"]
+
+                                answer = []
+                                ready = threading.Event()
+
+                                def ask():
+                                    try:
+                                        answer.append(
+                                            messagebox.askyesno(
+                                                "Confirmation native",
+                                                f"{d.model} — {d.serial}\n"
+                                                f"{active_method}\n\n"
+                                                "Effacement irreversible. "
+                                                "Confirmer cette methode ?"
+                                            )
+                                        )
+                                    finally:
+                                        ready.set()
+
+                                self.root.after(0, ask)
+
+                                while not ready.wait(.2):
+                                    if self.batch_control.cancelled():
+                                        return False
+
+                                return bool(answer and answer[0])
+
+                            native = execute(
+                                d,
+                                confirm_native,
+                                progress,
+                                self.batch_control.cancelled,
+                            )
+
+                            if native is None:
+                                raise InterruptedError(
+                                    "Operation native non confirmee"
+                                )
+
+                            native_metrics = native.to_dict()
+                            result = NATIVE_STATES[native.state]
+                            detail = native.detail
                     else:
                         detail = execute_recipe(
                             d, progress,
@@ -409,7 +473,11 @@ class App:
                 end = now()
 
                 try:
-                    if getattr(self, "physical_mode", False) and physical_metrics is None:
+                    if (
+                        getattr(self, "physical_mode", False)
+                        and physical_metrics is None
+                        and native_metrics is None
+                    ):
                         raise RuntimeError("Resultat physique non disponible : aucun rapport de simulation emis")
                     outcome = record_operation(
                         self.output,
@@ -424,13 +492,14 @@ class App:
                         tech,
                         storage_guard=storage_guard,
                         **({"physical_metrics": physical_metrics} if physical_metrics is not None else {}),
+                        **({"native_metrics": native_metrics} if native_metrics is not None else {}),
                     )
 
                 except Exception as exc:
                     outcome = OperationReport(
                         technical_result=result,
                         technical_detail=detail,
-                        method=method_label(d),
+                        method=active_method,
                         export_error=f"{type(exc).__name__}: {exc}",
                     )
 

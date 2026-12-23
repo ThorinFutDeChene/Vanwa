@@ -13,6 +13,7 @@ MODULES = (
     'document_storage', 'report_schema', 'recap_schema', 'core', 'identity',
     'boot_protection', 'hdd_measurements', 'history_view', 'report_search',
     'recap_search',
+    'native_report', 'physical_result', 'native_methods',
 )
 
 

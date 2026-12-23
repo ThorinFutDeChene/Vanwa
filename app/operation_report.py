@@ -96,10 +96,20 @@ def record_operation(
     technician="",
     storage_guard=None,
     physical_metrics=None,
+    native_metrics=None,
 ):
     """Preserve technical results independently of export."""
 
-    if result not in (RESULTS if physical_metrics is None else {"SUCCÈS", "ÉCHEC", "ANNULATION"}):
+    from native_report import NATIVE_STATES
+
+    if native_metrics is not None:
+        allowed = set(NATIVE_STATES.values())
+    elif physical_metrics is not None:
+        allowed = {"SUCCÈS", "ÉCHEC", "ANNULATION"}
+    else:
+        allowed = RESULTS
+
+    if result not in allowed:
         raise ValueError("Resultat technique invalide")
 
     if type(primary) is not bool:
@@ -107,13 +117,18 @@ def record_operation(
 
     decision = recipe_decision(disk)
 
-    if not decision.allowed:
+    if native_metrics is None and not decision.allowed:
         raise ValueError("Support non admissible")
 
     if decision.simulation_only is not True:
         raise PermissionError("Operation physique interdite")
 
-    method = decision.method if physical_metrics is None else "Ecrasement integral + lecture de controle"
+    if native_metrics is not None:
+        method = native_metrics["method"]
+    elif physical_metrics is not None:
+        method = "Ecrasement integral + lecture de controle"
+    else:
+        method = decision.method
 
     virtual_metrics = getattr(detail, "virtual_metrics", None)
     detail = (
@@ -142,6 +157,8 @@ def record_operation(
             technician,
             virtual_metrics=virtual_metrics,
             physical_metrics=physical_metrics,
+            **({"native_metrics": native_metrics}
+               if native_metrics is not None else {}),
         )
 
         payload = serialize_report(report).encode("utf-8")

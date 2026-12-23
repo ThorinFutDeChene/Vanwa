@@ -13,6 +13,11 @@ from identity import (
 )
 
 from hdd_measurements import validate_measurements, STATES
+from native_report import (
+    NATIVE_STATES,
+    validate_native,
+    technical_metrics as native_technical_metrics,
+)
 
 SCHEMA_VERSION = 2
 
@@ -91,6 +96,7 @@ def create_report(
     technician="",
     virtual_metrics=None,
     physical_metrics=None,
+    native_metrics=None,
 ):
     if type(primary) is not bool:
         raise ValueError("Identification système invalide")
@@ -156,6 +162,21 @@ def create_report(
             report["technical_metrics"], data
         )
 
+    if native_metrics is not None:
+        if physical_metrics is not None or virtual_metrics is not None:
+            raise ValueError("Mesures physiques incompatibles")
+
+        native = validate_native(
+            native_metrics, report["support"]
+        )
+
+        report["simulation"] = False
+        report["physical_verified"] = native.successful
+        report["native_ssd_metrics"] = native.to_dict()
+        report["technical_metrics"] = native_technical_metrics(
+            report["technical_metrics"], native
+        )
+
     validate_report(report)
     return report
 
@@ -183,7 +204,10 @@ def validate_report(report):
         if report["simulation"]:
             if report["physical_verified"]:
                 raise ValueError("Verification physique interdite")
-            if "physical_hdd_metrics" in report:
+            if (
+                "physical_hdd_metrics" in report
+                or "native_ssd_metrics" in report
+            ):
                 raise ValueError("Mesures physiques hors contexte")
         elif report["schema_version"] != 2:
             raise ValueError("Rapport physique incompatible")
@@ -258,7 +282,10 @@ def validate_report(report):
 
         operation = report["operation"]
 
-        allowed_results = RESULTS if report["simulation"] else set(STATES.values())
+        allowed_results = (
+            RESULTS if report["simulation"]
+            else set(STATES.values()) | set(NATIVE_STATES.values())
+        )
         if operation["result"] not in allowed_results:
             raise ValueError("Résultat inconnu")
 
@@ -362,6 +389,13 @@ def physical_hdd_metrics(base, data):
 def validate_physical_report(report):
     support = report["support"]
 
+    if support["technology"] in ("SSD", "NVMe"):
+        validate_native_report(report)
+        return
+
+    if "native_ssd_metrics" in report:
+        raise ValueError("Mesures natives hors contexte")
+
     if support["technology"] != "HDD":
         raise ValueError("Technologie physique non qualifiee")
 
@@ -401,6 +435,54 @@ def validate_physical_report(report):
         support["system_disk"],
     )
     base["system_uuid"] = metrics["system_uuid"]
+    validate_metrics(base, support)
+
+
+def validate_native_report(report):
+    support = report["support"]
+
+    if (
+        "virtual_hdd_metrics" in report
+        or "physical_hdd_metrics" in report
+    ):
+        raise ValueError("Mesures incompatibles")
+
+    native = validate_native(
+        report["native_ssd_metrics"], support
+    )
+
+    operation = report["operation"]
+
+    if operation["method"] != native.method:
+        raise ValueError("Methode native incoherente")
+
+    if operation["result"] != NATIVE_STATES[native.state]:
+        raise ValueError("Etat natif incoherent")
+
+    if report["physical_verified"] != native.successful:
+        raise ValueError("Verification native incoherente")
+
+    metrics = report["technical_metrics"]
+
+    if not isinstance(metrics, dict) or set(metrics) != set(TECHNICAL_FIELDS):
+        raise ValueError("Metriques natives incompletes")
+
+    expected = native_technical_metrics(metrics, native)
+
+    if json.dumps(metrics, sort_keys=True, allow_nan=False) != json.dumps(
+        expected, sort_keys=True, allow_nan=False
+    ):
+        raise ValueError("Metriques natives incoherentes")
+
+    from types import SimpleNamespace
+
+    base = simulation_metrics(
+        SimpleNamespace(size=support["capacity_bytes"]),
+        support["system_disk"],
+    )
+
+    base["system_uuid"] = metrics["system_uuid"]
+
     validate_metrics(base, support)
 
 

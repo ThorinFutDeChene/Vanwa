@@ -59,6 +59,8 @@ cp -a /src/app/. config/includes.chroot/opt/vanwa/
 mkdir -p config/includes.chroot/etc/sudoers.d
 printf '%s\n' 'vanwa ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/vanwa/live_hdd.py' > config/includes.chroot/etc/sudoers.d/vanwa-hdd
 chmod 0440 config/includes.chroot/etc/sudoers.d/vanwa-hdd
+printf '%s\n' 'vanwa ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/vanwa/live_ssd.py' > config/includes.chroot/etc/sudoers.d/vanwa-ssd
+chmod 0440 config/includes.chroot/etc/sudoers.d/vanwa-ssd
 chown -R root:root config/includes.chroot/opt/vanwa
 chmod -R go-w config/includes.chroot/opt/vanwa
 install -m 755 /src/scripts/live-launch.sh config/includes.chroot/usr/local/bin/vanwa-live-launch

@@ -17,21 +17,7 @@ class Decision:
         return bool(self.method) and not self.blockers
 
 
-ATA_PRIORITY = (
-    "ATA Sanitize Block Erase",
-    "ATA Sanitize Crypto Scramble",
-    "ATA Sanitize Overwrite",
-    "ATA Enhanced Secure Erase",
-    "ATA Secure Erase",
-)
-
-NVME_PRIORITY = (
-    "NVMe Sanitize Block Erase",
-    "NVMe Sanitize Crypto Erase",
-    "NVMe Sanitize Overwrite",
-    "NVMe Format User Data Erase",
-    "NVMe Format Crypto Erase",
-)
+from native_methods import ATA_PRIORITY, NVME_PRIORITY
 
 
 def select_method(disk, capabilities=None):
