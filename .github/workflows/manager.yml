@@ -16,9 +16,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-test.txt pyinstaller
-      - run: python scripts/build-manager.py
+      - if: runner.os == 'Linux'
+        run: |
+          python -m pip install -r packaging/requirements-manager.txt
+          python scripts/build-manager.py
+          sh dist/Vanwa-Portable/Vanwa-Manager-Linux.sh --self-test
+      - if: runner.os == 'Windows'
+        run: python scripts/build-manager.py --windows
+      - name: Qualify relocated portable payload
+        run: python scripts/qualify-manager.py dist/Vanwa-Portable
       - uses: actions/upload-artifact@v4
         with:
-          name: Vanwa-Manager-${{ matrix.os }}
-          path: dist/Vanwa-Manager*
+          name: Vanwa-Portable-${{ matrix.os }}
+          path: dist/Vanwa-Portable/

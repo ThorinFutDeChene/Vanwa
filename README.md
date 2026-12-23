@@ -19,7 +19,8 @@ Version: 0.1.0-dev3
 Development checkpoint: P03.8c1
 
 WARNING: Development version.
-Physical disk erasure is not enabled.
+Physical HDD integration is present; hardware qualification remains required.
+SATA SSD and NVMe physical erasure are not qualified.
 Simulation reports are not valid erasure certificates.
 
 ## Planned features
@@ -49,3 +50,16 @@ See LICENSE and NOTICE.
 ## Publisher
 
 Thorinux Systems
+
+## Portable Manager (development)
+
+Build a source-only Linux payload with `python3 scripts/build-manager.py`.
+On Windows with full CPython 3.12 (including Tcl/Tk), build the combined
+payload with `python scripts/build-manager.py --windows`. The Windows build
+requires network access to acquire dependencies; the resulting runtime does not.
+Copy the payload contents to the USB data partition without overwriting existing
+`certificat` or `configuration` directories. USB provisioning is not yet automated.
+Run `Vanwa-Manager-Windows.cmd` or `sh Vanwa-Manager-Linux.sh`.
+Linux requires system Python/Tk; if Python packages are missing, provide compatible
+wheels in `Runtime/Linux/wheels` or explicitly set `VANWA_ALLOW_NETWORK=1`.
+Windows runtime and actual USB operation still require target-system qualification.

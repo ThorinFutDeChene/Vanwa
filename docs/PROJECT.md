@@ -25,3 +25,26 @@ are temporarily retained in the source code
 and technical report schema.
 
 They must remain readable after migration.
+
+## Roadmap — reprise 5f89e8a
+
+The P04 HDD physical integration and P06/P07 Manager/PyInstaller commits
+exist; physical HDD qualification on actual hardware remains separate.
+P03.8i (JSON v2) and P03.8j (optional handwritten signature) retain their
+previous requirements; implementation in the tree does not imply acceptance.
+
+P03.8k — Manager portability (cross-cutting; before final P03.8h / P03.9):
+- P03.8k1: one Python source, relative paths, Linux launcher and Windows runtime
+  assembly, no mandatory DEB or frozen Manager EXE.
+- P03.8k2: Windows 10/11 qualification without installed Python, standard user,
+  offline, removable FAT32/exFAT media, Tk GUI, JSON/PDF, branding and signatures.
+  Review Windows reparse-point handling, secure reads/writes, and deferred signing.
+- P03.8k3: integrate Manager payload into the USB data partition without replacing
+  existing certificates or company configuration; qualify relocation and updates.
+- Linux: system Python/Tk, temporary environment for missing Python packages;
+  offline wheelhouse or explicitly authorized network bootstrap. Qualify on Ubuntu.
+- Respect application-control and removable-media policies; no circumvention.
+
+Final P03.8h qualification and P03.9 ISO remain gated by these items and
+physical engine qualification. SATA SSD and NVMe physical engines are not
+qualified by the Manager distribution work.

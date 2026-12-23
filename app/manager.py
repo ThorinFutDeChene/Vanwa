@@ -27,6 +27,51 @@ def portable_root():
     return location
 
 
+def documents_directory():
+    """Resolve the user's configured Documents folder without creating it."""
+    import subprocess
+    candidate = None
+    if os.name == 'nt':
+        try:
+            import ctypes
+            from ctypes import wintypes
+            import uuid
+            folder_id = (ctypes.c_ubyte * 16).from_buffer_copy(
+                uuid.UUID('FDD39AD0-238F-46AF-ADB4-6C85480369C7').bytes_le)
+            result = ctypes.c_void_p()
+            shell = ctypes.windll.shell32
+            get_folder = shell.SHGetKnownFolderPath
+            get_folder.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                   ctypes.POINTER(ctypes.c_void_p)]
+            get_folder.restype = ctypes.c_long
+            free = ctypes.windll.ole32.CoTaskMemFree
+            free.argtypes = [ctypes.c_void_p]
+            free.restype = None
+            try:
+                if get_folder(ctypes.byref(folder_id), 0x4000, None, ctypes.byref(result)) == 0 and result.value:
+                    candidate = Path(ctypes.wstring_at(result.value))
+            finally:
+                if result.value:
+                    free(result)
+        except (OSError, AttributeError, ValueError):
+            pass
+    else:
+        try:
+            value = subprocess.check_output(['xdg-user-dir', 'DOCUMENTS'],
+                                            text=True, timeout=3).strip()
+            if value and Path(value).is_absolute():
+                candidate = Path(value)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            pass
+    for folder in (candidate, Path.home() / 'Documents', Path.home()):
+        try:
+            if folder is not None and folder.is_dir():
+                return folder
+        except OSError:
+            pass
+    return Path.home()
+
+
 CONFIG = portable_root() / 'configuration' / 'entreprise.json'
 BG = '#171B22'
 PANEL = '#222831'
@@ -117,7 +162,7 @@ def main():
     query = tk.StringVar()
     company = {}
     if CONFIG.exists():
-        try: company.update(json.loads(CONFIG.read_text()))
+        try: company.update(json.loads(CONFIG.read_text(encoding="utf-8")))
         except (ValueError, OSError): pass
     if company.get('logo'):
         company['logo'] = str(CONFIG.parent / Path(company['logo']).name)
@@ -212,7 +257,7 @@ def main():
         ttk.Button(dialog, text='Enregistrer', command=save).grid(row=8, column=1, sticky='e', padx=12, pady=12)
         ttk.Button(dialog, text='Annuler', command=dialog.destroy).grid(row=8, column=0, padx=12, pady=12)
     def export():
-        folder = filedialog.askdirectory()
+        folder = filedialog.askdirectory(parent=window, initialdir=str(documents_directory()), mustexist=True)
         if not folder: return
         try:
             for key in tree.selection():
@@ -232,4 +277,70 @@ def main():
     status=tk.StringVar(); ttk.Label(window,textvariable=status).pack(fill='x')
     query.trace_add('write',refresh); refresh(); window.mainloop()
 
-if __name__ == '__main__': main()
+def self_test():
+    """Check GUI and PDF dependencies without creating an application window."""
+    import io
+    from reportlab.pdfgen import canvas
+    interpreter = tk.Tcl()
+    interpreter.eval('info patchlevel')
+    with PILImage.open(Path(__file__).parent / 'assets/thorinux_logo.png') as image:
+        image.verify()
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output)
+    pdf.drawString(10, 10, 'Vanwa Manager')
+    pdf.save()
+    if not output.getvalue().startswith(b'%PDF-'):
+        raise RuntimeError('PDF invalide')
+    build_index(portable_root() / 'certificat')
+    print('VANWA_MANAGER_SELF_TEST_OK=1')
+
+
+def qualification(gui=False):
+    """Exercise the actual PDF path on isolated synthetic data, never real reports."""
+    from datetime import datetime, timedelta, timezone
+    from core import fixtures
+    from report_schema import create_report, serialize_report
+    from report_storage import report_relative_path
+    self_test()
+    if os.name == 'nt':
+        runtime = portable_root() / 'Runtime/Windows'
+        if Path(sys.executable).resolve().parent != runtime.resolve() or not sys.flags.isolated:
+            raise RuntimeError('Runtime Windows non isole')
+    with tempfile.TemporaryDirectory(prefix='qualification-', dir=portable_root()) as tmp:
+        root = Path(tmp) / 'certificat'
+        start = datetime.now(timezone.utc)
+        report = create_report(fixtures()[0], False, {}, start, start + timedelta(seconds=1),
+                               'Simulation', 'SIMULATION', 'Aucun octet ecrit', 'Client de recette')
+        source = root / report_relative_path(report)
+        source.parent.mkdir(parents=True)
+        source.write_text(serialize_report(report), encoding='utf-8')
+        original = source.read_bytes()
+        if load_report(source) != report or len(build_index(root).reports) != 1:
+            raise RuntimeError('Lecture ou indexation JSON incorrecte')
+        target = Path(tmp) / 'qualification.pdf'
+        export_pdf(source, target, {'nom': 'Entreprise de recette',
+                   'logo': str(Path(__file__).parent / 'assets/thorinux_logo.png')}, root)
+        if not target.read_bytes().startswith(b'%PDF-') or source.read_bytes() != original:
+            raise RuntimeError('Export PDF incorrect ou rapport modifie')
+        if not documents_directory().is_dir():
+            raise RuntimeError('Dossier Documents indisponible')
+        if gui:
+            window = tk.Tk()
+            try:
+                window.withdraw()
+                with PILImage.open(Path(__file__).parent / 'assets/thorinux_logo.png') as image:
+                    photo = ImageTk.PhotoImage(image, master=window)
+                ttk.Label(window, image=photo).pack()
+                window.update_idletasks()
+            finally:
+                window.destroy()
+    print('VANWA_MANAGER_QUALIFICATION_OK=1')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    elif sys.argv[1:] in (['--qualification'], ['--qualification-gui']):
+        qualification(sys.argv[1] == '--qualification-gui')
+    else:
+        main()
