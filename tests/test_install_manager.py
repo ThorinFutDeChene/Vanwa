@@ -101,3 +101,116 @@ class InstallManagerTests(unittest.TestCase):
         self.assert_preserved()
         for name in installer.ENTRIES:
             self.assertFalse((self.dest / name).exists())
+
+    def update(self):
+        return installer.update(self.payload, self.dest, guard=lambda _: 'fixture')
+
+    def recover(self):
+        return installer.recover(self.dest, guard=lambda _: 'fixture')
+
+    def change_payload(self):
+        (self.payload / 'Manager/manager.py').write_bytes(b'new manager\n')
+        (self.payload / 'Runtime/Windows/python.exe').write_bytes(b'new runtime\n')
+
+    def assert_no_transaction(self):
+        self.assertFalse((self.dest / installer.TRANSACTION).exists())
+
+    def test_update_preserves_user_data(self):
+        self.install()
+        (self.dest / 'Manager/obsolete.py').write_bytes(b'old')
+        self.change_payload()
+        self.assertEqual(self.update(), 6)
+        self.assertEqual(installer.manifest(self.dest), installer.manifest(self.payload))
+        self.assertFalse((self.dest / 'Manager/obsolete.py').exists())
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_identical_noop(self):
+        self.install()
+        self.assertEqual(self.update(), 0)
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_missing_original_refused(self):
+        self.install()
+        (self.dest / 'NOTICE').unlink()
+        self.change_payload()
+        with self.assertRaises(ValueError):
+            self.update()
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_stage_failure_preserves_old(self):
+        self.install()
+        original = installer.manifest(self.dest)
+        self.change_payload()
+        with patch.object(installer.shutil, 'copyfileobj', side_effect=OSError('copy failure')):
+            with self.assertRaises(OSError):
+                self.update()
+        self.assertEqual(installer.manifest(self.dest), original)
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_publish_failure_restores_old(self):
+        self.install()
+        original = installer.manifest(self.dest)
+        self.change_payload()
+        real_move = installer.move_entry
+        def fail(source, target, check):
+            if source.parent.name == 'stage' and target.parent == self.dest and target.name == 'Runtime':
+                raise OSError('publish failure')
+            return real_move(source, target, check)
+        with patch.object(installer, 'move_entry', side_effect=fail):
+            with self.assertRaises(OSError):
+                self.update()
+        self.assertEqual(installer.manifest(self.dest), original)
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_interruption_recovery(self):
+        self.install()
+        original = installer.manifest(self.dest)
+        self.change_payload()
+        real_move = installer.move_entry
+        def fail(source, target, check):
+            real_move(source, target, check)
+            if source.parent.name == 'stage' and target.name == 'Manager':
+                raise OSError('interrupted after rename')
+        with patch.object(installer, 'move_entry', side_effect=fail), patch.object(
+                installer, 'recover', side_effect=OSError('unplugged')):
+            with self.assertRaises(OSError):
+                self.update()
+        with self.assertRaises(FileExistsError):
+            self.update()
+        self.assertEqual(self.recover(), 'restored')
+        self.assertEqual(installer.manifest(self.dest), original)
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_committed_cleanup_retry(self):
+        self.install()
+        self.change_payload()
+        with patch.object(installer.shutil, 'rmtree', side_effect=OSError('cleanup interrupted')):
+            with self.assertRaises(OSError):
+                self.update()
+        self.assertEqual(self.recover(), 'committed')
+        self.assertEqual(installer.manifest(self.dest), installer.manifest(self.payload))
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_symlink_refused(self):
+        self.install()
+        (self.dest / 'Manager/link').symlink_to(self.dest / 'configuration')
+        self.change_payload()
+        with self.assertRaises(ValueError):
+            self.update()
+        self.assert_preserved()
+        self.assert_no_transaction()
+
+    def test_update_global_sync_forbidden(self):
+        self.install()
+        self.change_payload()
+        with patch.object(installer.os, 'sync', side_effect=AssertionError('Global sync forbidden')):
+            self.update()
+        self.assert_preserved()
+        self.assert_no_transaction()

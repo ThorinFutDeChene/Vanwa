@@ -51,5 +51,10 @@ qualified by the Manager distribution work.
 
 P03.8k3b: fresh Manager installation on a prepared FAT32/exFAT USB data
 partition, with exclusive file creation, SHA-256 readback and collision refusal.
-Existing installations require the separate P03.8k3c update mechanism.
+P03.8k3c: explicit update and recovery on the prepared USB partition. Stage the
+combined payload, verify SHA-256 manifests, preserve the previous version until
+commit, and restore on failure. User directories are outside the transaction.
+Identical content is a no-op; version ordering is not implemented. Interrupted
+transactions require explicit recovery; filesystem corruption is not recoverable
+by this mechanism.
 Physical USB qualification remains required.

@@ -1,6 +1,6 @@
 """Install the combined Manager on an already prepared USB data partition.
 
-Fresh installation only; never format, mount, overwrite or modify user data.
+Fresh installation or explicit update; never format, mount or modify user data.
 """
 import argparse
 import hashlib
@@ -13,6 +13,9 @@ import subprocess
 
 ENTRIES = ('Manager', 'Runtime', 'LICENSE', 'NOTICE',
            'Vanwa-Manager-Linux.sh', 'Vanwa-Manager-Windows.cmd')
+
+
+TRANSACTION = ".vanwa-manager-update"
 
 
 def usb_identity(root):
@@ -91,6 +94,8 @@ def install(payload, root, *, guard=usb_identity):
     if not (root / 'certificat').is_dir():
         raise ValueError('Existing certificat directory required; use prepare-data first')
     existing = {p.name.casefold() for p in root.iterdir()}
+    if TRANSACTION.casefold() in existing:
+        raise FileExistsError("Pending update: use --recover first")
     if existing.intersection(name.casefold() for name in ENTRIES):
         raise FileExistsError('Manager already present or name collision; update not supported')
     entries = [item for name in ENTRIES for item in inventory(payload / name)]
@@ -141,10 +146,214 @@ def install(payload, root, *, guard=usb_identity):
     return len(files)
 
 
+
+def manifest(root):
+    """Inventory only the six owned entries; reject special files and links."""
+    result = {}
+    for name in ENTRIES:
+        for path, directory in inventory(root / name):
+            result[path.relative_to(root).as_posix()] = None if directory else digest(path).hex()
+    return result
+
+
+def checked_root(root, guard):
+    root = Path(root).resolve(strict=True)
+    identity = guard(root)
+    initial = root.stat()
+
+    def check():
+        current = root.stat()
+        if ((current.st_dev, current.st_ino) != (initial.st_dev, initial.st_ino)
+                or guard(root) != identity):
+            raise RuntimeError('Destination identity changed; preserve transaction')
+    return root, check
+
+
+def mark(path):
+    with path.open('xb') as stream:
+        stream.write(b'vanwa-manager-update-v1\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_directory(path.parent)
+
+
+def transaction_layout(tx):
+    if tx.is_symlink() or not tx.is_dir():
+        raise ValueError('Invalid update transaction')
+    allowed = {'stage', 'backup', 'prepared', 'committed', 'manifest.json'}
+    if any(p.name not in allowed or p.is_symlink() for p in tx.iterdir()):
+        raise ValueError('Unexpected transaction content; manual inspection required')
+    for name in ('stage', 'backup'):
+        p = tx / name
+        if p.exists():
+            if not p.is_dir():
+                raise ValueError('Invalid transaction directory')
+            permitted = set(ENTRIES) | ({'certificat'} if name == 'stage' else set())
+            if any(child.name not in permitted for child in p.iterdir()):
+                raise ValueError('Unexpected transaction entries')
+            list(inventory(p))
+            if name == 'stage' and (p / 'certificat').exists():
+                if not (p / 'certificat').is_dir() or any((p / 'certificat').iterdir()):
+                    raise ValueError('Unexpected data in staging certificate directory')
+    record = tx / 'manifest.json'
+    if record.exists() and not stat.S_ISREG(record.lstat().st_mode):
+        raise ValueError('Invalid transaction manifest')
+    for name in ('prepared', 'committed'):
+        p = tx / name
+        if p.exists() and (not stat.S_ISREG(p.lstat().st_mode) or p.read_bytes() != b'vanwa-manager-update-v1\n'):
+            raise ValueError('Invalid transaction marker')
+
+
+def move_entry(source, target, check):
+    check()
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f'Refusing to overwrite {target}')
+    source.rename(target)
+    sync_directory(source.parent)
+    sync_directory(target.parent)
+    check()
+
+
+def recover(root, *, guard=usb_identity):
+    root, check = checked_root(root, guard)
+    tx = root / TRANSACTION
+    check()
+    transaction_layout(tx)
+    stage, backup = tx / 'stage', tx / 'backup'
+    committed = (tx / 'committed').exists()
+    prepared = (tx / 'prepared').exists()
+    if committed or prepared:
+        record = json.loads((tx / 'manifest.json').read_text(encoding='ascii'))
+    if committed:
+        # Never roll back after a committed transaction, even if cleanup failed.
+        if manifest(root) != record['new']:
+            raise OSError('Committed Manager integrity failure; preserve transaction')
+    elif prepared:
+        if not stage.is_dir() or not backup.is_dir():
+            raise ValueError('Incomplete transaction layout; manual inspection required')
+        for name in reversed(ENTRIES):
+            old, current, staged = backup / name, root / name, stage / name
+            if old.exists():
+                if current.exists() or current.is_symlink():
+                    move_entry(current, staged, check)
+            elif not current.exists():
+                raise ValueError(f'Missing original entry: {name}')
+        for name in ENTRIES:
+            old = backup / name
+            if old.exists():
+                move_entry(old, root / name, check)
+        if manifest(root) != record['old']:
+            raise OSError('Restored Manager integrity failure; preserve transaction')
+        (tx / 'prepared').unlink()
+        sync_directory(tx)
+    elif backup.exists() and any(backup.iterdir()):
+        raise ValueError('Backup exists without prepared marker; manual inspection required')
+    # Remove transaction data only after restoration or commit has been checked.
+    # For committed updates, keep the commit marker until cleanup is complete.
+    check()
+    for directory in (stage, backup):
+        if directory.exists():
+            shutil.rmtree(directory)
+            sync_directory(tx)
+            check()
+    for name in ('prepared', 'committed', 'manifest.json'):
+        marker = tx / name
+        if marker.exists():
+            marker.unlink()
+            sync_directory(tx)
+    check()
+    tx.rmdir()
+    sync_directory(root)
+    return 'committed' if committed else 'restored'
+
+
+def update(payload, root, *, guard=usb_identity):
+    root, check = checked_root(root, guard)
+    payload = Path(payload).resolve(strict=True)
+    if payload == root or payload in root.parents or root in payload.parents:
+        raise ValueError('Source and destination must be separate')
+    tx = root / TRANSACTION
+    names = [p.name for p in root.iterdir()]
+    existing = {name.casefold(): name for name in names}
+    if len(existing) != len(names):
+        raise ValueError('Case-insensitive destination collision')
+    if TRANSACTION.casefold() in existing:
+        raise FileExistsError('Pending update: use --recover first')
+    if any(existing.get(name.casefold()) != name for name in ENTRIES):
+        raise ValueError('Complete existing Manager with canonical names required')
+    for name in ('certificat', 'configuration'):
+        p = root / name
+        if p.is_symlink() or (p.exists() and not p.is_dir()):
+            raise ValueError(f'Invalid user directory: {p}')
+    if not (root / 'certificat').is_dir():
+        raise ValueError('Existing certificat directory required')
+    for base in (root, payload):
+        if any(not (base / name).is_dir() for name in ('Manager', 'Runtime')) or any(
+                not (base / name).is_file() for name in ENTRIES[2:]):
+            raise ValueError('Invalid Manager component type')
+    old_manifest, new_manifest = manifest(root), manifest(payload)
+    required = {'Manager/manager.py', 'Runtime/Windows/python.exe',
+                'Vanwa-Manager-Linux.sh', 'Vanwa-Manager-Windows.cmd'}
+    if any(snapshot.get(name) is None for snapshot in (old_manifest, new_manifest) for name in required):
+        raise ValueError('Combined Windows/Linux payload required')
+    if b'\r' in (payload / 'Vanwa-Manager-Linux.sh').read_bytes():
+        raise ValueError('Linux launcher must use LF')
+    if old_manifest == new_manifest:
+        return 0
+    check()
+    tx.mkdir()
+    try:
+        sync_directory(root)
+        stage, backup = tx / 'stage', tx / 'backup'
+        stage.mkdir()
+        backup.mkdir()
+        (stage / 'certificat').mkdir()
+        sync_directory(tx)
+        def stage_guard(_):
+            check()
+            return 'staging'
+        count = install(payload, stage, guard=stage_guard)
+        if manifest(stage) != new_manifest or manifest(root) != old_manifest:
+            raise OSError('Manifest changed during preparation')
+        check()
+        with (tx / 'manifest.json').open('x', encoding='ascii') as stream:
+            json.dump({'old': old_manifest, 'new': new_manifest}, stream, ensure_ascii=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        sync_directory(tx)
+        mark(tx / 'prepared')
+        # Remove launchers first, publish new launchers last.
+        for name in reversed(ENTRIES):
+            move_entry(root / name, backup / name, check)
+        for name in ENTRIES:
+            move_entry(stage / name, root / name, check)
+        if manifest(root) != new_manifest or manifest(backup) != old_manifest:
+            raise OSError('Update verification failed')
+        check()
+        mark(tx / 'committed')
+    except BaseException:
+        # If identity changed or rollback fails, leave backup/stage for --recover.
+        check()
+        recover(root, guard=guard)
+        raise
+    recover(root, guard=guard)
+    return count
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('payload', type=Path)
-    parser.add_argument('destination', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--update', action='store_true')
+    mode.add_argument('--recover', action='store_true')
+    parser.add_argument('paths', nargs='+', type=Path, metavar='PATH')
     args = parser.parse_args()
-    print(f'VANWA_MANAGER_INSTALLED_FILES={install(args.payload, args.destination)}')
-    print('VANWA_MANAGER_USB_INSTALL_OK=1')
+    if args.recover:
+        if len(args.paths) != 1:
+            parser.error('--recover requires the destination only')
+        print(f'VANWA_MANAGER_RECOVERY={recover(args.paths[0])}')
+    else:
+        if len(args.paths) != 2:
+            parser.error('payload and destination required')
+        action = update if args.update else install
+        print(f'VANWA_MANAGER_INSTALLED_FILES={action(*args.paths)}')
+        print('VANWA_MANAGER_USB_UPDATE_OK=1' if args.update else 'VANWA_MANAGER_USB_INSTALL_OK=1')

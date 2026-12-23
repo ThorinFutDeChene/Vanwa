@@ -61,7 +61,16 @@ For a first installation on an already prepared, mounted VANWA_DATA or TDE_DATA
 USB partition, use `python3 scripts/install-manager.py /path/to/combined-payload /path/to/mount`.
 The installer verifies copied files and refuses existing Manager files; it never
 formats the partition or copies `certificat` or `configuration` from the payload.
-Updates of existing installations are not yet supported.
+For an existing complete installation, close both Managers and use
+`python3 scripts/install-manager.py --update /path/to/combined-payload /path/to/mount`.
+The installer stages and verifies the new payload, retains the previous files until
+commit, and verifies restoration on failure. An identical payload is a no-op;
+select the intended release explicitly (no automatic version ordering).
+If interrupted, do not launch the Manager or start another installation. Remount
+and run `python3 scripts/install-manager.py --recover /path/to/mount`.
+If recovery reports inconsistent data, preserve the transaction for inspection.
+Do not run simultaneous installers or remove the USB during installation/update.
+FAT/exFAT is not journaled; recovery cannot guarantee survival of filesystem corruption.
 Run `Vanwa-Manager-Windows.cmd` or `sh Vanwa-Manager-Linux.sh`.
 Linux requires system Python/Tk; if Python packages are missing, provide compatible
 wheels in `Runtime/Linux/wheels` or explicitly set `VANWA_ALLOW_NETWORK=1`.
