@@ -15,6 +15,7 @@ RESULTS = frozenset({
     "SUCCÈS",
     "ÉCHEC",
     "ANNULATION",
+    "INDÉTERMINÉ",
 })
 
 REPORT_ID = re.compile(
@@ -41,6 +42,13 @@ def parse_date(value):
     return parsed
 
 
+def is_physical(support):
+    return (
+        "physical_hdd_metrics" in support
+        or "native_ssd_metrics" in support
+    )
+
+
 def compute_counts(supports):
     return {
         "total": len(supports),
@@ -52,7 +60,7 @@ def compute_counts(supports):
             for s in supports
         ),
         "technical_failure": sum(
-            s["technical_result"] == "ÉCHEC"
+            s["technical_result"] in ("ÉCHEC", "INDÉTERMINÉ")
             for s in supports
         ),
         "cancelled": sum(
@@ -93,8 +101,8 @@ def create_recap(
             "name": ERASER_NAME,
             "version": VERSION,
         },
-        "simulation": not any("physical_hdd_metrics" in s for s in supports),
-        "physical_verified": all("physical_hdd_metrics" in s and s["technical_result"] == "SUCCÈS" and s["exported"] for s in supports),
+        "simulation": not any(is_physical(s) for s in supports),
+        "physical_verified": all(is_physical(s) and s["technical_result"] == "SUCCÈS" and s["exported"] for s in supports),
         "intervention": {
             "client": str(client or "").strip(),
             "technician": str(technician or "").strip(),
@@ -215,12 +223,30 @@ def validate_recap(recap):
                 "Identification système invalide",
             )
 
-            if "physical_hdd_metrics" in support:
+            if is_physical(support):
+                measurement_keys = [
+                    key for key in (
+                        "physical_hdd_metrics",
+                        "native_ssd_metrics",
+                    )
+                    if key in support
+                ]
+
+                require(
+                    len(measurement_keys) == 1,
+                    "Mesures physiques incompatibles",
+                )
+
+                key = measurement_keys[0]
+
                 validate_physical_report({
                     "support": support,
-                    "physical_hdd_metrics": support["physical_hdd_metrics"],
+                    key: support[key],
                     "technical_metrics": support["technical_metrics"],
-                    "operation": {"result": support["technical_result"]},
+                    "operation": {
+                        "result": support["technical_result"],
+                        "method": support["method"],
+                    },
                     "physical_verified": support["technical_result"] == "SUCCÈS",
                 })
             else:
@@ -276,8 +302,8 @@ def validate_recap(recap):
             "Plusieurs disques système",
         )
 
-        require(recap["simulation"] == (not any("physical_hdd_metrics" in s for s in supports)), "Mode incoherent")
-        require(recap["physical_verified"] == all("physical_hdd_metrics" in s and s["technical_result"] == "SUCCÈS" and s["exported"] for s in supports), "Verification incoherente")
+        require(recap["simulation"] == (not any(is_physical(s) for s in supports)), "Mode incoherent")
+        require(recap["physical_verified"] == all(is_physical(s) and s["technical_result"] == "SUCCÈS" and s["exported"] for s in supports), "Verification incoherente")
         expected = compute_counts(supports)
         counts = recap["counts"]
 

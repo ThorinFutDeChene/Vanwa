@@ -189,6 +189,13 @@ def supervise_security(
         # Must succeed before changing the drive security state.
         recovery_store.save(plan, password)
 
+        if cancelled():
+            recovery_store.clear(plan)
+            return result(
+                ATAState.CANCELLED,
+                "Cancelled before security activation",
+            )
+
         backend.check_target()
         attempted = True
 

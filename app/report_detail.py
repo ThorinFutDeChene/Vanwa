@@ -56,6 +56,7 @@ def result_color(result):
         "SUCCÈS": GREEN,
         "ÉCHEC": RED,
         "ANNULATION": ORANGE,
+        "INDÉTERMINÉ": ORANGE,
     }.get(result, FG)
 
 
@@ -119,7 +120,10 @@ def build_sections(report):
         (
             "Opération",
             (
-                ("Méthode simulée", operation["method"]),
+                (
+                    "Méthode simulée" if report["simulation"] else "Méthode physique",
+                    operation["method"],
+                ),
                 ("Début", format_date(operation["started_at"])),
                 ("Fin", format_date(operation["ended_at"])),
                 ("Durée", format_duration(
@@ -132,8 +136,11 @@ def build_sections(report):
             (
                 ("Résultat technique", operation["result"]),
                 ("Détail du contrôle", operation["verification_detail"]),
-                ("Simulation", "Oui"),
-                ("Effacement physique vérifié", "Non"),
+                ("Simulation", "Oui" if report["simulation"] else "Non"),
+                (
+                    "Effacement physique vérifié",
+                    "Oui" if report["physical_verified"] else "Non",
+                ),
             ),
         ),
     ))

@@ -146,7 +146,7 @@ def execute(
         ):
             raise RuntimeError("Invalid confirmation token")
 
-        if cancelled() or not confirm(plan):
+        if cancelled() or not confirm(plan) or cancelled():
             send(proc, {"action": "cancel"})
 
             event = receive(proc.stdout.readline())

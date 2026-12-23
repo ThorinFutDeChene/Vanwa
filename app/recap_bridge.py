@@ -16,7 +16,14 @@ def build_support(disk, outcome, primary):
         report = deserialize_report(outcome.payload.decode("utf-8"))
         metrics = report.get("technical_metrics", metrics)
         if not report["simulation"]:
-            physical = {"physical_hdd_metrics": report["physical_hdd_metrics"]}
+            physical = {
+                key: report[key]
+                for key in (
+                    "physical_hdd_metrics",
+                    "native_ssd_metrics",
+                )
+                if key in report
+            }
     return {
         **physical,
         "technical_metrics": metrics,

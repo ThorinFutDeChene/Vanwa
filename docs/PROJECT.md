@@ -181,3 +181,12 @@ P05 native GUI and report integration:
 - Native engine imports are deferred to physical execution conversion.
 - Historical HDD and simulation report compatibility preserved.
 - Hardware acceptance remains mandatory.
+
+P05.7 documentary qualification:
+- Native SATA and NVMe results included in multisupport recaps.
+- Preserve historical recap schema and counters.
+- Indeterminate operations are unsuccessful, not confirmed erasures.
+- Physical report details reflect actual simulation and verification flags.
+- Recheck cancellation after explicit native confirmation.
+- Recheck cancellation before temporary ATA security activation.
+- No physical erasure performed during automated qualification.
