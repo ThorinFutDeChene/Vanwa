@@ -21,7 +21,7 @@ def qualify(payload, work, gui=False):
                    PYTHONNOUSERSITE='1', PIP_NO_INDEX='1')
         if os.name == 'nt':
             env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
-            launcher = [env['ComSpec'], '/d', '/c', str(moved / 'Vanwa-Manager-Windows.cmd')]
+            launcher = [env['COMSPEC'], '/d', '/c', str(moved / 'Vanwa-Manager-Windows.cmd')]
         else:
             env.pop('PYTHONHOME')
             env.pop('PYTHONPATH')
