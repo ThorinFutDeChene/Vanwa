@@ -80,6 +80,9 @@ def execute(
             cancelled=cancelled,
         )
 
+    if native.plan != expected_plan:
+        raise ValueError("Native result plan mismatch")
+
     return from_native(
         native,
         disk,

@@ -48,6 +48,25 @@ def validate(result):
     if result.technology not in ("HDD", "SSD", "NVMe"):
         raise ValueError("Invalid technology")
 
+    for value in (
+        result.method,
+        result.verification_method,
+        result.detail,
+    ):
+        if not isinstance(value, str):
+            raise ValueError("Invalid result text")
+
+    if result.technology in ("SSD", "NVMe"):
+        from policy import ATA_PRIORITY, NVME_PRIORITY
+
+        methods = (
+            ATA_PRIORITY if result.technology == "SSD"
+            else NVME_PRIORITY
+        )
+
+        if result.method not in methods:
+            raise ValueError("Invalid native method")
+
     if result.state not in TERMINAL_STATES:
         raise ValueError("Non-terminal result")
 
@@ -74,6 +93,13 @@ def validate(result):
             or not 0 <= value <= result.capacity
         ):
             raise ValueError("Invalid byte measurement")
+
+    if (
+        result.bytes_verified is not None
+        and result.bytes_erased is not None
+        and result.bytes_verified > result.bytes_erased
+    ):
+        raise ValueError("Verification exceeds erasure")
 
     if result.state == "completed":
         if not result.successful or not result.method.strip():

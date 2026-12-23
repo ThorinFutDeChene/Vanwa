@@ -148,3 +148,13 @@ P05.4-P05.6 integration foundation:
 - Existing GUI and privileged worker restrictions preserved.
 - Native report-schema integration and worker registration pending.
 - Persistent ATA recovery storage and physical acceptance pending.
+
+P05 integration: persistent ATA recovery records.
+Recovery credentials are isolated from certificate exports.
+Require exclusive record creation, restrictive permissions,
+storage identity checks, file and directory synchronization,
+and successful readback before security activation.
+Reject native results with unexpected methods or operation plans.
+Filesystems unable to enforce private recovery storage are refused.
+Recovery records are not automatically reused for destructive commands.
+Physical acceptance and operator recovery workflow remain pending.
