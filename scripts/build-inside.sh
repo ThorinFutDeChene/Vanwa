@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'rc=$?; printf "VANWA_BUILD_INSIDE_FAILURE line=%s rc=%s command=%s\n" "$LINENO" "$rc" "$BASH_COMMAND" >&2; exit "$rc"' ERR
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
@@ -19,10 +20,14 @@ Dpkg::Use-Pty "0";
 EOF
 
 echo "===== APT UPDATE ====="
-timeout --kill-after=30s 600s apt-get update
+timeout --verbose --kill-after=30s 600s apt-get update
 
 echo "===== BUILD DEPENDENCIES ====="
-timeout --kill-after=30s 1200s apt-get install -y --no-install-recommends live-build ca-certificates xorriso squashfs-tools python3 grub-pc-bin grub-efi-amd64-bin isolinux syslinux-common
+deps=(live-build ca-certificates xorriso squashfs-tools python3 grub-pc-bin grub-efi-amd64-bin isolinux syslinux-common)
+# Separate verified downloads from dpkg/hooks and log the installation stage.
+timeout --verbose --kill-after=30s 1200s apt-get install -y --download-only --no-install-recommends "${deps[@]}"
+echo "===== INSTALL BUILD DEPENDENCIES ====="
+timeout --verbose --kill-after=30s 1200s apt-get -o Debug::RunScripts=1 install -y --no-download --no-install-recommends "${deps[@]}" </dev/null
 mkdir -p /build
 cd /build
 echo "===== LIVE BUILD CONFIGURATION ====="

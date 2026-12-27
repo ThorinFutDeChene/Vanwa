@@ -27,6 +27,7 @@ cleanup() {
     local rc=$?
     trap - EXIT
     if [[ $rc -ne 0 ]]; then
+        printf "VANWA_BUILD_FAILURE_RC=%s\n" "$rc" | tee -a "$out/build.log" || true
         diagnostic="$out/build-failure"
         mkdir -p "$diagnostic"
         for logfile in "$work/root/var/log/dpkg.log" "$work/root/var/log/apt/term.log" "$work/root/var/log/apt/history.log"; do
@@ -52,7 +53,7 @@ python3 "$project/scripts/write-build-info.py" "$project" "$build_info"
 export VANWA_BUILD_INFO_FILE="$(basename "$build_info")"
 export VANWA_BUILD_PROJECT="$project" VANWA_BUILD_WORK="$work" VANWA_BUILD_OUTPUT="$out"
 export VANWA_BUILD_COMMIT="$commit" VANWA_ISO_NAME="$ISO"
-unshare --mount --propagation private bash -euo pipefail -c '
+unshare --mount --pid --fork --kill-child=SIGKILL --propagation private bash -euo pipefail -c '
     root="$VANWA_BUILD_WORK/root"
     debootstrap --arch=amd64 trixie "$root" https://deb.debian.org/debian
     mkdir -p "$root"/{src,out,dev,proc,sys}
@@ -63,7 +64,8 @@ unshare --mount --propagation private bash -euo pipefail -c '
     mount --rbind /dev "$root/dev"
     mount --make-rslave "$root/dev"
     mount -t sysfs -o ro sysfs "$root/sys"
-    chroot "$root" /bin/bash /src/scripts/build-inside.sh
+    # No controlling TTY: timeout/apt cannot be suspended by job control.
+    setsid --wait chroot "$root" /bin/bash /src/scripts/build-inside.sh </dev/null
 ' 2>&1 | tee "$out/build.log"
 (cd "$out"; sha256sum -c "$ISO.sha256")
 test -s "$out/$ISO.verification.txt"
