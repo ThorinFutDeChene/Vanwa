@@ -36,6 +36,13 @@ def main():
         if not live_environment():
             raise PermissionError("Vanwa Live requis")
 
+        from live_comfort import check_sleep_policy
+        issues = check_sleep_policy(True)
+        if issues:
+            wire("live.sleep_policy.unconfirmed", "ERROR", issues=issues)
+            raise PermissionError("Protection antiveille Live non confirmee")
+        wire("live.sleep_policy.worker_confirmed")
+
         request = json.loads(sys.stdin.readline(16384))
         if not isinstance(request, dict):
             raise ValueError("Requete HDD invalide")

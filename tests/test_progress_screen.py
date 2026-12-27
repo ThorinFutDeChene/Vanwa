@@ -259,6 +259,9 @@ class TerminalResultTests(unittest.TestCase):
             result.final_percent,
         )
         app.progress_clock.stop.assert_called_once()
+        app.shutdown.assert_not_called()
+        app.root.destroy.assert_not_called()
+        self.assertIn("aucune extinction automatique", app.detail.configure.call_args.kwargs["text"])
 
         return app, error
 
@@ -286,6 +289,13 @@ class TerminalResultTests(unittest.TestCase):
         return InterventionResult(
             records, recap_error=recap_error
         )
+
+    def test_terminal_internal_error_without_result(self):
+        from intervention_result import InterventionResult
+        app, error = self.render(InterventionResult((), internal_error="Erreur test"))
+        self.assertEqual(app.status.configure.call_args.kwargs["text"], "ERREUR INTERNE")
+        error.assert_called_once()
+        app.shutdown_button.configure.assert_called_with(state="disabled")
 
     def test_terminal_success(self):
         app, error = self.render(self.make_result())

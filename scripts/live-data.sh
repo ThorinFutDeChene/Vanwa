@@ -16,4 +16,19 @@ mount -o rw,nosuid,nodev,noexec,uid=1000,gid=1000,umask=077 "$dev" /run/vanwa-da
 if [[ ! -f /run/vanwa-data/.vanwa-recette && ! -f /run/vanwa-data/.thorinux-recette ]]; then
   umount /run/vanwa-data; exit 1
 fi
+# Only the already identified Vanwa USB device (not arbitrary disks).
+# Keep its USB runtime power active, including periods without journal I/O.
+rm -f -- /run/vanwa-usb-awake
+node="$sys"
+while [[ "$node" == /sys/devices/* ]]; do
+  if [[ -f "$node/uevent" ]] && grep -qx 'DEVTYPE=usb_device' "$node/uevent"; then
+    if [[ -f "$node/power/control" ]] && printf 'on\n' > "$node/power/control" && [[ $(cat "$node/power/control") == on ]]; then
+      printf '%s\n' "$node" > /run/vanwa-usb-awake
+    else
+      echo 'Maintien USB non confirme; effacement bloque par interface' >&2
+    fi
+    break
+  fi
+  node=$(dirname "$node")
+done
 mkdir -p /run/vanwa-data/certificat

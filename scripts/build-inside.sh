@@ -4,7 +4,7 @@ trap 'rc=$?; printf "VANWA_BUILD_INSIDE_FAILURE line=%s rc=%s command=%s\n" "$LI
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
-ISO=Vanwa-v0.1.0-dev4-amd64.iso
+ISO=Vanwa-v0.1.0-dev5-amd64.iso
 [[ "${VANWA_ISO_NAME:?Identité ISO absente}" == "$ISO" ]]
 : "${VANWA_BUILD_COMMIT:?Commit de compilation absent}"
 
@@ -31,7 +31,7 @@ timeout --verbose --kill-after=30s 1200s apt-get -o Debug::RunScripts=1 install 
 mkdir -p /build
 cd /build
 echo "===== LIVE BUILD CONFIGURATION ====="
-lb config --mode debian --distribution trixie --architectures amd64 --binary-images iso-hybrid --iso-volume VANWA --bootloaders "syslinux grub-efi" --uefi-secure-boot enable --archive-areas "main contrib non-free-firmware" --debian-installer none --apt-recommends false --apt-indices false --firmware-chroot false --firmware-binary false --bootappend-live "boot=live components username=vanwa locales=fr_FR.UTF-8 keyboard-layouts=fr quiet splash"
+lb config --mode debian --distribution trixie --architectures amd64 --binary-images iso-hybrid --iso-volume VANWA --bootloaders "syslinux grub-efi" --uefi-secure-boot enable --archive-areas "main contrib non-free-firmware" --debian-installer none --apt-recommends false --apt-indices false --firmware-chroot false --firmware-binary false --bootappend-live "boot=live components username=vanwa locales=fr_FR.UTF-8 keyboard-layouts=fr usbcore.autosuspend=-1 quiet splash"
 mkdir -p config/package-lists config/includes.chroot/opt/vanwa config/includes.chroot/etc/systemd/system config/includes.chroot/usr/local/bin config/includes.chroot/etc/xdg/openbox config/hooks/live
 cat > config/package-lists/desktop.list.chroot <<'EOF'
 linux-image-amd64
@@ -137,6 +137,18 @@ chown -R root:root config/includes.chroot/opt/vanwa
 chmod -R go-w config/includes.chroot/opt/vanwa
 install -m 755 /src/scripts/live-launch.sh config/includes.chroot/usr/local/bin/vanwa-live-launch
 install -m 755 /src/scripts/live-data.sh config/includes.chroot/usr/local/bin/vanwa-live-data
+# Do not auto-suspend/power off just because the Live session is idle.
+mkdir -p config/includes.chroot/etc/systemd/logind.conf.d
+install -m 644 /src/packaging/90-vanwa-idle.conf config/includes.chroot/etc/systemd/logind.conf.d/90-vanwa-idle.conf
+mkdir -p config/includes.chroot/etc/systemd/sleep.conf.d
+install -m 644 /src/packaging/90-vanwa-sleep.conf config/includes.chroot/etc/systemd/sleep.conf.d/90-vanwa-sleep.conf
+mkdir -p config/includes.chroot/etc/X11/xorg.conf.d
+install -m 644 /src/packaging/90-vanwa-screen.conf config/includes.chroot/etc/X11/xorg.conf.d/90-vanwa-screen.conf
+# Mask only sleep targets in the Live image (never the installed host).
+# Do not mask shutdown, poweroff, reboot or hardware protection.
+for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
+    ln -s /dev/null "config/includes.chroot/etc/systemd/system/$unit"
+done
 mkdir -p config/includes.chroot/etc/lightdm/lightdm.conf.d config/includes.chroot/usr/share/xsessions
 cat > config/includes.chroot/etc/lightdm/lightdm.conf.d/90-vanwa.conf <<'EOF'
 [Seat:*]
@@ -218,6 +230,17 @@ test -x /usr/lib/user-setup/user-setup-apply
 test -x /usr/local/bin/vanwa-live-launch
 test -x /usr/local/bin/vanwa-live-data
 test -f /opt/vanwa/ui.py
+# Check the effective Live configuration, without touching host logind.
+idle_action=$(systemd-analyze cat-config systemd/logind.conf | awk '/^[[:space:]]*IdleAction[[:space:]]*=/ {sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); value=$0} END {print value}')
+test "$idle_action" = ignore
+sleep_config=$(systemd-analyze cat-config systemd/sleep.conf)
+for key in AllowSuspend AllowHibernation AllowHybridSleep AllowSuspendThenHibernate; do
+    value=$(printf '%s\n' "$sleep_config" | awk -v key="$key" '$0 ~ "^[[:space:]]*" key "[[:space:]]*=" {sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); value=$0} END {print value}')
+    test "$value" = no
+done
+for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
+    test "$(readlink "/etc/systemd/system/$unit")" = /dev/null
+done
 
 python3 -c 'import tkinter, PIL.ImageTk, reportlab, qrcode'
 
@@ -236,8 +259,16 @@ done
 xorriso -indev live-image-amd64.hybrid.iso -report_el_torito plain > "/out/$ISO.boot-report.txt" 2>&1
 VERIFY=$(mktemp -d /build/vanwa-verify.XXXXXXXX)
 xorriso -osirrox on -indev live-image-amd64.hybrid.iso -extract /live/filesystem.squashfs "$VERIFY/filesystem.squashfs"
-unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa
+unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa etc/systemd/logind.conf.d/90-vanwa-idle.conf etc/systemd/sleep.conf.d/90-vanwa-sleep.conf etc/X11/xorg.conf.d/90-vanwa-screen.conf etc/systemd/system/sleep.target etc/systemd/system/suspend.target etc/systemd/system/hibernate.target etc/systemd/system/hybrid-sleep.target etc/systemd/system/suspend-then-hibernate.target
+cmp -- /src/packaging/90-vanwa-sleep.conf "$VERIFY/root/etc/systemd/sleep.conf.d/90-vanwa-sleep.conf"
+cmp -- /src/packaging/90-vanwa-screen.conf "$VERIFY/root/etc/X11/xorg.conf.d/90-vanwa-screen.conf"
+for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
+    test "$(readlink "$VERIFY/root/etc/systemd/system/$unit")" = /dev/null
+done
+cmp -- /src/packaging/90-vanwa-idle.conf "$VERIFY/root/etc/systemd/logind.conf.d/90-vanwa-idle.conf"
 python3 /src/scripts/verify-live-image.py "$VERIFY/root/opt/vanwa" "/out/$VANWA_BUILD_INFO_FILE" "/out/$ISO.boot-report.txt" --commit "$VANWA_BUILD_COMMIT" | tee "/out/$ISO.verification.txt"
+echo "VANWA_LIVE_IDLE_ACTION_IGNORE=1" | tee -a "/out/$ISO.verification.txt"
+echo "VANWA_LIVE_SLEEP_TARGETS_MASKED=1" | tee -a "/out/$ISO.verification.txt"
 cp -- live-image-amd64.hybrid.iso "/out/$ISO"
 cp -- "/out/$VANWA_BUILD_INFO_FILE" "/out/$ISO.build-info.json"
 cd /out

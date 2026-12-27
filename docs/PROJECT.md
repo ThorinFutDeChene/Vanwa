@@ -1,8 +1,8 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev4 (development candidate)
-Checkpoint: P07.8
+Version: 0.1.0-dev5 (development candidate)
+Checkpoint: P08.1
 
 ## Architecture
 
@@ -204,3 +204,11 @@ logicielle indépendante du matériel. Le Manager doit accompagner le nouvel Era
 version DEV distincte, reconstruction ISO et publication après qualification ;
 P07.9 : essais physiques encadrés, dont montage réel, boot, énergie et persistance
 sur la clé. Aucun succès d'effacement réel n'est déduit des tests logiciels.
+
+
+### P08.1 — Contrôle des mises à jour du support natif
+
+Candidat DEV5 : voir `docs/P08.1-mises-a-jour.md`. Contrôle non bloquant,
+ISO et Manager indépendants, téléchargement vérifié, activation d'un Manager
+versionné, application native Linux séparée avec sauvegarde. Recette Windows,
+FAT32 et mise à jour matérielle réelle restent à réaliser.

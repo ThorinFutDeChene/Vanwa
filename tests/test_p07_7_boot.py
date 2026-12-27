@@ -61,6 +61,30 @@ class BootConfigTests(unittest.TestCase):
         self.assertIn('Exec=/usr/local/bin/vanwa-live-launch',build)
         self.assertIn('0200-vanwa-plymouth.hook.chroot',build)
 
+    def test_live_idle_only_policy_is_embedded_and_validated(self):
+        import configparser
+        policy = configparser.ConfigParser()
+        policy.read(ROOT / 'packaging/90-vanwa-idle.conf')
+        self.assertEqual(policy.sections(), ['Login'])
+        self.assertEqual(dict(policy['Login']), {'idleaction': 'ignore'})
+        build = (ROOT / 'scripts/build-inside.sh').read_text()
+        self.assertIn('install -m 644 /src/packaging/90-vanwa-idle.conf config/includes.chroot/etc/systemd/logind.conf.d/90-vanwa-idle.conf', build)
+        self.assertIn('test "$idle_action" = ignore', build)
+        self.assertIn('cmp -- /src/packaging/90-vanwa-idle.conf "$VERIFY/root/etc/systemd/logind.conf.d/90-vanwa-idle.conf"', build)
+
+    def test_no_sleep_configuration_is_live_only(self):
+        import configparser
+        cfg = configparser.ConfigParser(); cfg.read(ROOT/'packaging/90-vanwa-sleep.conf')
+        self.assertEqual(set(cfg['Sleep'].values()), {'no'})
+        self.assertEqual(len(cfg['Sleep']), 4)
+        source = (ROOT/'scripts/build-inside.sh').read_text()
+        self.assertIn('VANWA_LIVE_SLEEP_TARGETS_MASKED=1', source)
+        self.assertIn('usbcore.autosuspend=-1', source)
+        self.assertIn('config/includes.chroot/etc/X11/xorg.conf.d/90-vanwa-screen.conf', source)
+        self.assertIn('ln -s /dev/null "config/includes.chroot/etc/systemd/system/$unit"', source)
+        usb = (ROOT/'scripts/live-data.sh').read_text()
+        self.assertLess(usb.index('.vanwa-recette'), usb.index("printf 'on"))
+
     def test_live_gui_fullscreen_call_is_gated(self):
         for live in (True,False):
             with self.subTest(live=live), patch('ui.live_environment',return_value=live), patch('ui.diag.install_tk_hook'), patch('ui.disable_screen_sleep',return_value=[]), patch('ui.Image.open'), patch('ui.ImageTk.PhotoImage'), patch('ui.tk.Frame'), patch('ui.tk.Label'), patch('ui.ttk.Style'), patch('ui.ttk.Progressbar'), patch.object(App,'refresh_battery'), patch.object(App,'home'):

@@ -206,6 +206,13 @@ def main():
         if os.geteuid() != 0 or not live_environment():
             raise PermissionError("Privileged Vanwa Live required")
 
+        from live_comfort import check_sleep_policy
+        issues = check_sleep_policy(True)
+        if issues:
+            wire("live.sleep_policy.unconfirmed", "ERROR", issues=issues)
+            raise PermissionError("Protection antiveille Live non confirmee")
+        wire("live.sleep_policy.worker_confirmed")
+
         guard = StorageGuard.capture(CERTIFICATE_ROOT)
         run_session(
             sys.stdin,

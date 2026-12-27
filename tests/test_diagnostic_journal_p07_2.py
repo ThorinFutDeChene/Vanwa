@@ -38,6 +38,29 @@ class DiagnosticJournalP072Tests(unittest.TestCase):
         path = self.journal.root / self.journal.name
         return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
 
+    def test_critical_battery_on_mains_retains_journal(self):
+        self.journal.live_power_monitor = True
+        snapshot = {'ACAD': {'type': 'Mains', 'online': '1'},
+                    'BAT1': {'type': 'Battery', 'capacity': '0', 'status': 'Charging'}}
+        with patch.object(diag, 'power_snapshot', return_value=snapshot):
+            self.journal.progress(1, 'write')
+            self.journal.progress(100, 'read')
+        rows = [r for r in self.rows() if r['event'] == 'power.reserve.warning']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['data']['code'], 'LOW_RESERVE_ON_MAINS')
+        self.assertEqual(rows[0]['data']['percent'], 0)
+        self.assertTrue(self.journal.anomaly)
+        snapshot['BAT1']['capacity'] = '80'
+        with patch.object(diag, 'power_snapshot', return_value=snapshot):
+            self.journal.progress(100, 'read')
+        self.assertTrue(any(r['event'] == 'power.reserve.warning_cleared' for r in self.rows()))
+        self.assertTrue(self.journal.finish(True))
+        self.assertTrue((self.journal.root / self.journal.name).exists())
+
+    def test_simulation_does_not_log_host_battery_risk(self):
+        self.journal.record_power_risk({'BAT1': {'type': 'Battery', 'capacity': '0'}})
+        self.assertFalse(any(r['event'] == 'power.reserve.warning' for r in self.rows()))
+
     def test_build_metadata_gate(self):
         self.assertTrue(diag.validate_build_metadata({'build_info': {'available': False}}, live=False))
         with self.assertRaises(OSError):

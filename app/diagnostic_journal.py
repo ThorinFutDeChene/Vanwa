@@ -456,6 +456,8 @@ class Journal:
         self.last_sample = 0
         self.last_sync = time.monotonic()
         self.reported_warnings = set()
+        self.live_power_monitor = bool(live)
+        self.last_power_risk = None
         self.fd = None
         try:
             self.fd = os.open(self.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
@@ -470,6 +472,7 @@ class Journal:
             os.fsync(self.dirfd)
             self.record_collection_warnings('environment', metadata.get('collection_warnings', []))
             self.record_collection_warnings('power', initial_power.get('_collection_warnings', []))
+            self.record_power_risk(initial_power)
             self.record_collection_warnings('runtime', initial_runtime.get('collection_warnings', []))
             if live:
                 try:
@@ -532,6 +535,24 @@ class Journal:
             self.reported_warnings.add(key)
             self.emit(source + '.collection_warning', 'WARNING', detail=item)
 
+    def record_power_risk(self, snapshot):
+        if not self.live_power_monitor:
+            return
+        from live_comfort import battery_display
+        reading = battery_display(snapshot)
+        code = reading.warning_code
+        # Log each transition, not every second; the raw readings are already
+        # included in engine.progress. This warning survives clean completion.
+        if code != self.last_power_risk:
+            previous = self.last_power_risk
+            self.last_power_risk = code
+            if code:
+                self.emit('power.reserve.warning', 'WARNING', code=code,
+                          percent=reading.percent, message=reading.text)
+            elif previous:
+                self.emit('power.reserve.warning_cleared', previous_code=previous,
+                          percent=reading.percent, message=reading.text)
+
     def progress(self, percent, phase):
         now = time.monotonic()
         if phase != self.last_progress or now-self.last_sample >= 1 or percent == 100:
@@ -539,6 +560,7 @@ class Journal:
             power = power_snapshot()
             runtime = runtime_snapshot(self.disk)
             self.record_collection_warnings('power', power.get('_collection_warnings', []))
+            self.record_power_risk(power)
             self.record_collection_warnings('runtime', runtime.get('collection_warnings', []))
             self.emit('engine.progress', durable=False, percent=percent, phase=phase,
                       power=power, runtime=runtime)

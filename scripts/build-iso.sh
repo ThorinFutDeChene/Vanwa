@@ -12,7 +12,7 @@ git_source() { git -C "$project" -c "safe.directory=$project" "$@"; }
 [[ -z $(git_source status --porcelain=v1 --untracked-files=all) ]] || { echo 'ARRET : source de compilation non propre' >&2; exit 1; }
 commit=$(git_source rev-parse HEAD)
 version=$(python3 -B -c 'import sys; sys.path.insert(0,sys.argv[1]); from identity import VERSION; print(VERSION)' "$project/app")
-[[ "$version" == 0.1.0-dev4 ]] || { echo 'ARRET : identité DEV4 incorrecte' >&2; exit 1; }
+[[ "$version" == 0.1.0-dev5 ]] || { echo 'ARRET : identité DEV5 incorrecte' >&2; exit 1; }
 ISO="Vanwa-v${version}-amd64.iso"
 mkdir -p "$project/dist"
 exec 9>"$project/dist/.vanwa-build.lock"
@@ -70,5 +70,5 @@ unshare --mount --pid --fork --kill-child=SIGKILL --propagation private bash -eu
 (cd "$out"; sha256sum -c "$ISO.sha256")
 test -s "$out/$ISO.verification.txt"
 [[ -z $(git_source status --porcelain=v1 --untracked-files=all) && $(git_source rev-parse HEAD) == "$commit" ]]
-echo "VANWA_DEV4_BUILD_OK=1"
+echo "VANWA_DEV5_BUILD_OK=1"
 echo "VANWA_BUILD_OUTPUT=$out"

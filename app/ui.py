@@ -12,7 +12,7 @@ from operation_report import OperationReport, record_operation
 from history_view import HistoryView
 import diagnostic_journal as diag
 from diagnostic_view import show_diagnostics
-from live_comfort import battery_display, disable_screen_sleep
+from live_comfort import battery_display, disable_screen_sleep, check_sleep_policy
 from identity import ERASER_NAME, CHECKPOINT
 from computer_identity import capture_identity
 from recipe_bridge import execute_recipe, method_label, recipe_decision
@@ -65,6 +65,7 @@ class App:
         self.physical_mode = bool(self.live_mode and live_shutdown)
         self.live_mode = self.live_mode or live_shutdown
         self.screen_issues = disable_screen_sleep(self.live_mode)
+        self.sleep_issues = check_sleep_policy(self.physical_mode)
         self.inventory = bool(inventory or self.live_mode)
         self.logo=Image.open(LOGO).convert("RGBA"); self.events=queue.Queue(); self.running=False
         root.title(f"{ERASER_NAME} | v{VERSION} — {CHECKPOINT}"); root.geometry("1000x720"); root.minsize(800,600); root.configure(bg=BG)
@@ -107,8 +108,8 @@ class App:
                                            length=155, style="Battery.Horizontal.TProgressbar")
         self.battery_bar.pack(anchor="e", pady=(2, 4))
         self.label(power,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(anchor="e")
-        if self.screen_issues:
-            self.label(power, "Veille ecran non confirmee", 9, "#F07878").pack(anchor="e")
+        if self.screen_issues or self.sleep_issues:
+            self.label(power, "Protection antiveille non confirmée", 9, "#F07878").pack(anchor="e")
         self.refresh_battery()
         tk.Frame(outer,height=2,bg=COPPER).pack(fill="x",pady=12)
         self.label(outer,"LIVE — EFFACEMENT IRREVERSIBLE" if self.physical_mode else "RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
@@ -193,6 +194,14 @@ class App:
             return messagebox.showerror("Support", "Support physique non admissible.")
         if not ds: return messagebox.showwarning("Sélection","Sélectionne au moins un support.")
         if not self.physical_mode and any(not recipe_decision(d).allowed for d in ds): return messagebox.showerror("Support protégé","Un support sélectionné est bloqué.")
+        if self.physical_mode:
+            self.screen_issues = disable_screen_sleep(True)
+            self.sleep_issues = check_sleep_policy(True)
+            if self.screen_issues or self.sleep_issues:
+                issues = self.screen_issues + self.sleep_issues
+                return messagebox.showerror("Protection antiveille non confirmée",
+                    "Effacement non lancé. Contrôler la session Live :\n" +
+                    "\n".join(str(item.get('operation')) + " : " + str(item.get('error', 'échec')) for item in issues))
         try: validate_destination(self.output)
         except OSError as e: return messagebox.showerror("Certificats",str(e))
         targets = "\n\n".join(
@@ -395,6 +404,9 @@ class App:
                 journal.emit("storage.preflight.start")
                 for issue in getattr(self, "screen_issues", []):
                     journal.emit("live.screen_sleep.unconfirmed", "WARNING", issue=issue)
+                if getattr(self, "physical_mode", False):
+                    journal.emit("live.sleep_policy.checked", screen_confirmed=not getattr(self, "screen_issues", []),
+                                 system_confirmed=not getattr(self, "sleep_issues", []))
             storage_guard = StorageGuard.capture(
                 self.output
             )
@@ -814,6 +826,7 @@ class App:
                     lines = [
                         f"{result.total} support(s) pris en charge",
                         f"{successful} traitement(s) réussi(s)",
+                        "Vanwa reste ouvert : aucune extinction automatique.",
                     ]
 
                     if result.internal_error:

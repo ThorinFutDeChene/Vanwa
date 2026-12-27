@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-dev5 — P08.1 (candidate, not yet published)
+
+- Nonblocking public release checks at Manager startup, separate ISO/Manager versions.
+- Verified USB-local downloads and versioned Manager activation; original payload and user data remain untouched.
+- Native ISO update preparation and explicit Linux application with backup, bounded boot prefix, readback and data comparison.
+- Combined Windows/Linux payload and real FAT32/physical update qualification pending.
+- Live session stays open at completion; explicitly ignore logind idle actions, without disabling hardware safety protections.
+- Low/critical battery reserve visibly warned and journaled even when AC is online.
+- Live-only screen, system sleep and precise USB safeguards; targeted ATA standby/APM policy before HDD overwrite, with diagnostics.
+
 ## 0.1.0-dev4 — P07.8 (candidate, not yet published)
 
 - Persistent per-support diagnostics, retained on incidents.

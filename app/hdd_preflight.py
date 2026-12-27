@@ -34,6 +34,62 @@ def query(fd, option):
         ["hdparm", option, f"/proc/self/fd/{fd}"], text=True, timeout=20, pass_fds=(fd,),
         env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
 
+def power_command(fd, *options):
+    """Fixed ATA power operations on the already opened exclusive target."""
+    from diagnostic_journal import trace_command
+    return trace_command(subprocess.check_output,
+        ["hdparm", *options, f"/proc/self/fd/{fd}"], text=True, timeout=20,
+        pass_fds=(fd,), env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
+
+
+@contextmanager
+def hold_hdd_awake(fd):
+    """Disable ATA inactivity standby; if low APM is reported, raise it during I/O.
+
+    No operation on other drives, no password/security changes, no firmware sleep
+    disabling on an SSD/NVMe. Standby timer cannot be read back portably; record
+    acceptance, not proof. Restore an original APM value when possible.
+    """
+    from diagnostic_journal import wire, exception_data
+    restore_apm = None
+    try:
+        power_command(fd, "-S", "0")
+        wire("hdd.power.standby_timer_disabled", verification="command_accepted_not_readback")
+        try:
+            apm_output = power_command(fd, "-B")
+        except (OSError, subprocess.SubprocessError) as exc:
+            wire("hdd.power.apm_unknown", "WARNING", exception=exception_data(exc))
+        else:
+            match = re.search(r"APM_level\s*=\s*(\d+)", apm_output)
+            if match and 1 <= int(match.group(1)) <= 127:
+                restore_apm = int(match.group(1))
+                power_command(fd, "-B", "254")
+                output = power_command(fd, "-B")
+                verified = re.search(r"APM_level\s*=\s*(\d+|off)\b", output, re.I)
+                value = verified.group(1).lower() if verified else None
+                if value != "off" and (value is None or not 128 <= int(value) <= 255):
+                    raise OSError("APM antiveille non confirmee")
+                wire("hdd.power.apm_no_spindown", prior=restore_apm, current=value)
+            elif match and 128 <= int(match.group(1)) <= 255:
+                wire("hdd.power.apm_already_no_spindown", current=int(match.group(1)))
+            elif "not supported" in apm_output.casefold() or "off" in apm_output.casefold():
+                wire("hdd.power.apm_unavailable_or_disabled", evidence=apm_output.strip())
+            else:
+                wire("hdd.power.apm_unknown", "WARNING", evidence=apm_output.strip())
+        yield
+    finally:
+        if restore_apm is not None:
+            try:
+                power_command(fd, "-B", str(restore_apm))
+                output = power_command(fd, "-B")
+                restored = re.search(r"APM_level\s*=\s*(\d+)", output)
+                if not restored or int(restored.group(1)) != restore_apm:
+                    raise OSError("Restauration APM non confirmee")
+                wire("hdd.power.apm_restored", original=restore_apm, verification="readback")
+            except (OSError, subprocess.SubprocessError) as exc:
+                wire("hdd.power.apm_restore_failed", "WARNING", exception=exception_data(exc))
+
+
 @contextmanager
 def inspect_exclusive(disk, *, writable=False):
     if not live_environment() or disk in fixtures():
@@ -65,7 +121,8 @@ def inspect_exclusive(disk, *, writable=False):
         validate_capacity(evidence, sector)
         evidence["logical_sector_size"] = sector
         if writable:
-            yield fd, evidence
+            with hold_hdd_awake(fd):
+                yield fd, evidence
         else:
             yield evidence
     finally:

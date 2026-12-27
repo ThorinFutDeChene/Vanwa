@@ -14,9 +14,9 @@ lost, gone or departed.
 
 ## Project status
 
-Version: 0.1.0-dev4 (development candidate)
+Version: 0.1.0-dev5 (development candidate)
 
-Development checkpoint: P07.8
+Development checkpoint: P08.1
 
 WARNING: Development version.
 Physical HDD integration is present; hardware qualification remains required.
@@ -90,10 +90,20 @@ explicit Manager update/recovery commands above for an existing installation.
 The two-argument ISO-only command remains available. The partition must already
 be mounted and provisioned with the boot manager; no formatting is performed.
 
-## DEV4 ISO construction
+## DEV5 ISO construction
 
-From a clean local DEV4 commit, `bash scripts/build-iso.sh` builds a hybrid
-image in a new `dist/Vanwa-v0.1.0-dev4-build.*` directory. The SHA-256,
+From a clean local DEV5 commit, `bash scripts/build-iso.sh` builds a hybrid
+image in a new `dist/Vanwa-v0.1.0-dev5-build.*` directory. The SHA-256,
 embedded-source verification and El Torito report are retained with the ISO.
 No device is prepared or erased by this build. Actual BIOS/UEFI/Secure Boot
 and FAT/exFAT acceptance remain separate. See `docs/P07.8-dev4.md`.
+
+
+## Mises à jour de la clé native
+
+Le Manager contrôle automatiquement les nouvelles versions de l'ISO et du
+Manager, sans bloquer la consultation hors connexion. Après décision de
+l'utilisateur, le téléchargement est vérifié et stocké sur VANWA_DATA.
+La mise à jour native se fait depuis Linux avec confirmation, sauvegarde externe
+et contrôle binaire ; aucun formatage automatique. Voir
+`docs/P08.1-mises-a-jour.md`. La recette sur stockage réel reste obligatoire.

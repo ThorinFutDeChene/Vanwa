@@ -48,7 +48,7 @@ class ApprovalTests(unittest.TestCase):
     def test_physical_decline_single_target_prompt(self):
         d = Disk('/dev/fake-test', 'Fiction', 'TEST', 'FAKE-SERIAL', 8192, 'HDD', 'sata', '8:99')
         a = self.app([d], physical=True)
-        with patch('ui.validate_destination'), patch('ui.messagebox.askyesno', return_value=False) as ask, patch('ui.threading.Thread') as thread:
+        with patch('ui.check_sleep_policy', return_value=[]), patch('ui.disable_screen_sleep', return_value=[]), patch('ui.validate_destination'), patch('ui.messagebox.askyesno', return_value=False) as ask, patch('ui.threading.Thread') as thread:
             App.confirm(a)
         ask.assert_called_once()
         self.assertIn('IRRÉVERSIBLE', ask.call_args.args[1])
@@ -56,6 +56,13 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn(d.path, ask.call_args.args[1])
         self.assertIn(d.capacity, ask.call_args.args[1])
         thread.assert_not_called()
+
+    def test_unconfirmed_sleep_protection_refuses_physical_start(self):
+        d = Disk('/dev/fake-test', 'Fiction', 'TEST', 'FAKE-SERIAL', 8192, 'HDD', 'sata', '8:99')
+        a = self.app([d], physical=True)
+        with patch('ui.check_sleep_policy', return_value=[{'operation':'sleep.target','error':'not masked'}]), patch('ui.disable_screen_sleep', return_value=[]), patch('ui.messagebox.showerror') as err, patch('ui.messagebox.askyesno') as ask, patch('ui.threading.Thread') as thread:
+            App.confirm(a)
+        err.assert_called_once(); ask.assert_not_called(); thread.assert_not_called()
 
     def test_blocked_support_refuses_before_prompt(self):
         a = self.app(fixtures(), physical=True)

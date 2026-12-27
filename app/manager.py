@@ -19,10 +19,21 @@ from report_detail import build_sections
 from recap_detail import build_recap_sections
 from signature_storage import list_signatures, load_signature
 from diagnostic_view import show_diagnostics
+from update_view import UpdatePanel
 
 def portable_root():
     # Frozen executables must use their actual location, not the extraction directory.
     location = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
+    shared = os.environ.get('VANWA_DATA_ROOT')
+    if shared and not getattr(sys, 'frozen', False):
+        root = Path(shared).resolve()
+        expected = root / '.vanwa-updates' / 'manager'
+        if location.is_relative_to(expected) and location.name == 'Manager':
+            from update_service import version_key
+            version_key(location.parent.name)
+            if location.parent.parent != expected or not (root/'.vanwa-recette').is_file():
+                raise ValueError('Racine portable invalide')
+            return root
     if location.name.casefold() in ('app', 'manager', 'vanwa-manager'):
         return location.parent
     return location
@@ -276,7 +287,9 @@ def main():
     buttons=ttk.Frame(window, padding=10); buttons.pack(fill='x')
     for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export),('Diagnostics IA',lambda: show_diagnostics(window, portable_root()))]: ttk.Button(buttons,text=label,command=action).pack(side='left')
     status=tk.StringVar(); ttk.Label(window,textvariable=status).pack(fill='x')
-    query.trace_add('write',refresh); refresh(); window.mainloop()
+    updates = UpdatePanel(window, portable_root())
+    ttk.Button(buttons,text='Mises à jour',command=updates.show).pack(side='left')
+    query.trace_add('write',refresh); refresh(); updates.start_check(); window.mainloop()
 
 def self_test():
     """Check GUI and PDF dependencies without creating an application window."""
@@ -304,7 +317,7 @@ def qualification(gui=False):
     from report_storage import report_relative_path
     self_test()
     if os.name == 'nt':
-        runtime = portable_root() / 'Runtime/Windows'
+        runtime = Path(__file__).resolve().parent.parent / 'Runtime/Windows'
         if Path(sys.executable).resolve().parent != runtime.resolve() or not sys.flags.isolated:
             raise RuntimeError('Runtime Windows non isole')
     with tempfile.TemporaryDirectory(prefix='qualification-', dir=portable_root()) as tmp:

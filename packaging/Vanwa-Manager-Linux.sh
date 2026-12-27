@@ -4,6 +4,9 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PYTHON=${VANWA_PYTHON:-python3}
 export PYTHONDONTWRITEBYTECODE=1
+if [ "${VANWA_LAUNCH_DISPATCHED:-0}" != 1 ]; then
+    exec "$PYTHON" -B "$ROOT/Manager/portable_launcher.py" "$@"
+fi
 if ! "$PYTHON" -c 'import tkinter' >/dev/null 2>&1; then
     echo 'Python 3 et Tkinter sont requis (Ubuntu : python3-tk).' >&2
     exit 1

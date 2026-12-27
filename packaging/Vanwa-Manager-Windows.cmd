@@ -7,7 +7,7 @@ if not exist "%PY%" (
   if "%~1"=="" pause
   exit /b 1
 )
-"%PY%" -B "%ROOT%Manager\manager.py" %*
+"%PY%" -B "%ROOT%Manager\portable_launcher.py" %*
 if errorlevel 1 (
   echo Echec du demarrage de Vanwa Manager.
   if "%~1"=="" pause

@@ -160,7 +160,7 @@ class LiveScriptTests(unittest.TestCase):
         source = self.source("build-inside.sh")
 
         self.assertIn(
-            "Vanwa-v0.1.0-dev4-amd64.iso",
+            "Vanwa-v0.1.0-dev5-amd64.iso",
             source,
         )
 
