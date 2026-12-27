@@ -10,11 +10,11 @@ from recap_bridge import record_recap
 from intervention_result import InterventionResult, pending_percent
 from operation_report import OperationReport, record_operation
 from history_view import HistoryView
+import diagnostic_journal as diag
+from diagnostic_view import show_diagnostics
+from live_comfort import battery_display, disable_screen_sleep
 from identity import ERASER_NAME, CHECKPOINT
-from computer_identity import (
-    capture_identity,
-    identity_for_support,
-)
+from computer_identity import capture_identity
 from recipe_bridge import execute_recipe, method_label, recipe_decision
 from batch_progress import BatchProgress
 from live_admission import admissible, physical_method_label
@@ -52,6 +52,7 @@ class App:
         live_shutdown=False,
     ):
         self.root = root
+        diag.install_tk_hook(root)
         self.output = Path(output)
 
         # Une détection impossible ne doit jamais autoriser
@@ -63,9 +64,13 @@ class App:
 
         self.physical_mode = bool(self.live_mode and live_shutdown)
         self.live_mode = self.live_mode or live_shutdown
+        self.screen_issues = disable_screen_sleep(self.live_mode)
         self.inventory = bool(inventory or self.live_mode)
         self.logo=Image.open(LOGO).convert("RGBA"); self.events=queue.Queue(); self.running=False
         root.title(f"{ERASER_NAME} | v{VERSION} — {CHECKPOINT}"); root.geometry("1000x720"); root.minsize(800,600); root.configure(bg=BG)
+        if self.live_mode:
+            root.attributes("-fullscreen", True)
+
         self.batch_control = BatchControl()
         self.live_shutdown = live_shutdown
         self.last_operation_records = ()
@@ -79,6 +84,11 @@ class App:
         self.progress_value = 0
         root.protocol("WM_DELETE_WINDOW",self.close)
         style=ttk.Style(); style.theme_use("clam")
+        style.configure("TButton", background=PANEL, foreground=FG, bordercolor="#303844", padding=7)
+        style.map("TButton", background=[("disabled", "#303844"), ("active", COPPER)],
+                  foreground=[("disabled", MUTED), ("active", BG)])
+        style.configure("Battery.Horizontal.TProgressbar", background="#74C69D", troughcolor=PANEL, bordercolor=PANEL)
+        style.configure("LowBattery.Horizontal.TProgressbar", background="#F07878", troughcolor=PANEL, bordercolor=PANEL)
         style.configure("Treeview",background=PANEL,foreground=FG,fieldbackground=PANEL,rowheight=35,borderwidth=0)
         style.configure("Treeview.Heading",background="#303844",foreground=FG)
         style.map("Treeview",background=[("selected","#624627")],foreground=[("selected",FG)])
@@ -89,16 +99,39 @@ class App:
         h=tk.Frame(head,bg=BG); h.pack(side="left",padx=14)
         self.label(h,"VANWA — ERASER",23,COPPER,True).pack(anchor="w")
         self.label(h,"Utilitaire autonome d’effacement sécurisé",12,MUTED).pack(anchor="w")
-        self.label(head,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(side="right")
+        power = tk.Frame(head, bg=BG)
+        power.pack(side="right", anchor="ne")
+        self.battery_label = self.label(power, "Batterie : --", 10, MUTED)
+        self.battery_label.pack(anchor="e")
+        self.battery_bar = ttk.Progressbar(power, mode="determinate", maximum=100,
+                                           length=155, style="Battery.Horizontal.TProgressbar")
+        self.battery_bar.pack(anchor="e", pady=(2, 4))
+        self.label(power,f"v{VERSION} — {CHECKPOINT}",10,MUTED).pack(anchor="e")
+        if self.screen_issues:
+            self.label(power, "Veille ecran non confirmee", 9, "#F07878").pack(anchor="e")
+        self.refresh_battery()
         tk.Frame(outer,height=2,bg=COPPER).pack(fill="x",pady=12)
         self.label(outer,"LIVE — EFFACEMENT IRREVERSIBLE" if self.physical_mode else "RECETTE • SIMULATION — aucun effacement physique possible",11,COPPER,True).pack(anchor="w",pady=(0,8))
         self.body=tk.Frame(outer,bg=BG); self.body.pack(fill="both",expand=True)
         self.home()
         self.root.after(70,self.poll)
+    def refresh_battery(self):
+        reading = battery_display(diag.power_snapshot())
+        self.battery_label.configure(text=reading.text,
+                                     fg="#F07878" if reading.low else MUTED)
+        if reading.percent is None:
+            self.battery_bar.pack_forget()
+        else:
+            if not self.battery_bar.winfo_manager():
+                self.battery_bar.pack(anchor="e", pady=(2, 4), after=self.battery_label)
+            self.battery_bar.configure(value=reading.percent,
+                style="LowBattery.Horizontal.TProgressbar" if reading.low else "Battery.Horizontal.TProgressbar")
+        self.root.after(5000, self.refresh_battery)
+
     def label(self,parent,text,size=12,color=FG,bold=False):
         return tk.Label(parent,text=text,font=("Orbitron" if bold else "DejaVu Sans",size,"bold" if bold else "normal"),fg=color,bg=BG,wraplength=850,justify="left")
     def button(self,parent,text,command,primary=False):
-        return tk.Button(parent,text=text,command=command,bg="#913C3C" if primary else PANEL,fg=FG,activebackground=COPPER,activeforeground=FG,relief="flat",padx=14,pady=9,font=("DejaVu Sans",11,"bold"))
+        return tk.Button(parent,text=text,command=command,bg="#913C3C" if primary else PANEL,fg=FG,activebackground=COPPER,activeforeground=BG,disabledforeground=MUTED,relief="flat",padx=14,pady=9,font=("DejaVu Sans",11,"bold"))
     def clear(self):
         for w in self.body.winfo_children(): w.destroy()
     def home(self):
@@ -118,7 +151,7 @@ class App:
             self.disks=[]; messagebox.showerror("Inventaire",str(e))
         columns=("model","type","cap","serial","status","method")
         self.tree=ttk.Treeview(self.body,columns=columns,show="headings",selectmode="extended",height=6)
-        for c,title,w in zip(columns,("Support","Type","Capacité","N° de série","État","Méthode" if self.physical_mode else "Méthode simulée"),(150,65,75,135,150,240)):
+        for c,title,w in zip(columns,("Support","Type","Capacité","N° de série","État","Méthode" if self.physical_mode else "Méthode simulée"),(210,75,90,160,320,280)):
             self.tree.heading(c,text=title); self.tree.column(c,width=w,minwidth=60)
         for i,d in enumerate(self.disks):
             self.tree.insert("", "end",iid=str(i),values=(d.model,d.kind,f"{d.size/1e9:.0f} Go",d.serial,("Admissible" if admissible(d) else d.blocked or "Bloque") if self.physical_mode else d.blocked or "Disponible en simulation",physical_method_label(d) if self.physical_mode else method_label(d)))
@@ -138,6 +171,7 @@ class App:
                 self.toggle_inventory,
             ).pack(side="left", padx=4)
         self.button(actions,"Historique des certificats",self.history).pack(side="left",padx=8)
+        self.button(actions,"Diagnostics IA",lambda: show_diagnostics(self.root, Path(self.output).absolute().parent)).pack(side="left",padx=8)
         self.button(actions,"EFFACER LES SUPPORTS" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
     def toggle_inventory(self):
         if self.live_mode:
@@ -161,14 +195,25 @@ class App:
         if not self.physical_mode and any(not recipe_decision(d).allowed for d in ds): return messagebox.showerror("Support protégé","Un support sélectionné est bloqué.")
         try: validate_destination(self.output)
         except OSError as e: return messagebox.showerror("Certificats",str(e))
-        if not messagebox.askyesno("Confirmation 1/2",("EFFACER DEFINITIVEMENT :\n" if self.physical_mode else "Simuler le traitement de :\n")+"\n".join(f"{d.model} — {d.serial}\n{physical_method_label(d) if self.physical_mode else method_label(d)}" for d in ds)): return
-        primaries={}
-        for d in ds:
-            if any(primaries.values()):
-                primaries[d.path] = False
-                continue
-            primaries[d.path]=messagebox.askyesno("Identification du disque système",f"{d.model} ({d.serial})\nSignatures : {d.hints or 'non disponibles'}\n\nCe support est-il le disque système principal ?")
-        if not messagebox.askyesno("Confirmation 2/2","DESTRUCTION IRREVERSIBLE DES DONNEES. Confirmer les supports selectionnes ?" if self.physical_mode else "Lancer la simulation et enregistrer les rapports techniques JSON ? Aucun effacement physique ne sera effectué."): return
+        targets = "\n\n".join(
+            f"{d.model} — {d.serial}\n{d.path} · {d.capacity}\n"
+            f"{physical_method_label(d) if self.physical_mode else method_label(d)}"
+            for d in ds
+        )
+        warning = (
+            "DESTRUCTION IRRÉVERSIBLE DES DONNÉES des supports suivants :"
+            if self.physical_mode else
+            "Simuler le traitement des supports suivants (aucun effacement physique) :"
+        )
+        if not messagebox.askyesno(
+            "Confirmer l’effacement" if self.physical_mode else "Confirmer la simulation",
+            f"{warning}\n\n{targets}\n\nLancer le traitement ?",
+            default=messagebox.NO,
+        ):
+            return
+        # Aucun support n'est désigné système/secondaire sans preuve.
+        # Chaque rapport identifiera l'ordinateur de traitement.
+        primaries = {d.path: None for d in ds}
         client,tech=self.client.get(),""
         self.signature_saved = False
         self.last_operation_records = ()
@@ -329,14 +374,41 @@ class App:
         selected = ()
         recap_path = None
         recap_error = ""
+        import uuid
+        import logging
+        from dataclasses import replace
+        journals = {}
+        journal_scope = diag.CURRENT.set(None)
+        handler = diag.install_logging_handler()
 
         try:
             selected = tuple(ds)
             ds = selected
+            intervention_id = str(uuid.uuid4())
+            metadata = diag.environment(live=bool(getattr(self, "live_shutdown", False)))
+            for disk in selected:
+                journals[disk.path] = diag.Journal(
+                    self.output, intervention_id, disk, metadata,
+                    live=bool(getattr(self, "live_shutdown", False)),
+                )
+            for journal in journals.values():
+                journal.emit("storage.preflight.start")
+                for issue in getattr(self, "screen_issues", []):
+                    journal.emit("live.screen_sleep.unconfirmed", "WARNING", issue=issue)
             storage_guard = StorageGuard.capture(
                 self.output
             )
             intervention_start = now()
+            qualified_publication_date = None
+            if getattr(self, "physical_mode", False):
+                for journal in journals.values():
+                    journal.emit("certificate.publication_preflight.start", date=intervention_start.date().isoformat())
+                storage_guard.qualify_publication(intervention_start.date())
+                qualified_publication_date = intervention_start.date()
+                for journal in journals.values():
+                    journal.emit("certificate.publication_preflight.complete", date=qualified_publication_date.isoformat())
+            for journal in journals.values():
+                journal.emit("storage.preflight.complete", identity=storage_guard.identity)
 
             self.document_recovery = DocumentRecovery(
                 storage_guard, primaries,
@@ -350,6 +422,7 @@ class App:
                 self.inventory,
                 primaries,
             )
+            self.document_recovery.computer_snapshot = computer_snapshot
 
             def publish(message):
                 self.events.put((
@@ -362,6 +435,9 @@ class App:
                 ))
 
             for index, d in enumerate(ds, start=1):
+                diag.CURRENT.set(journals[d.path])
+                diag.event("support.start", index=index, count=len(ds), primary=primaries[d.path],
+                           physical=bool(getattr(self, "physical_mode", False)), computer=computer_snapshot)
                 storage_guard.check()
                 start = now()
                 result = "SIMULATION"
@@ -376,6 +452,7 @@ class App:
                 )
 
                 def progress(p, phase):
+                    diag.progress(p, phase)
                     batch.update(d.path, p)
 
                     publish(
@@ -393,6 +470,12 @@ class App:
                     validate_destination(self.output)
                     storage_guard.check()
 
+                    if getattr(self, "physical_mode", False) and start.date() != qualified_publication_date:
+                        diag.event("certificate.publication_preflight.start", date=start.date().isoformat())
+                        storage_guard.qualify_publication(start.date())
+                        qualified_publication_date = start.date()
+                        diag.event("certificate.publication_preflight.complete", date=qualified_publication_date.isoformat())
+                    diag.event("engine.start", method=active_method)
                     if getattr(self, "physical_mode", False):
                         if d.kind == "HDD":
                             from live_client import execute
@@ -426,7 +509,8 @@ class App:
                                                 f"{d.model} — {d.serial}\n"
                                                 f"{active_method}\n\n"
                                                 "Effacement irreversible. "
-                                                "Confirmer cette methode ?"
+                                                "Confirmer cette methode ?",
+                                                default=messagebox.NO,
                                             )
                                         )
                                     finally:
@@ -463,14 +547,20 @@ class App:
                         )
 
                 except InterruptedError as exc:
+                    diag.failure("engine.cancelled", exc)
                     result = "ANNULATION"
                     detail = str(exc)
 
                 except Exception as exc:
+                    diag.failure("engine.exception", exc)
                     result = "ÉCHEC"
                     detail = str(exc)
 
                 end = now()
+                diag.event("engine.result", "ERROR" if result in ("ÉCHEC", "ANNULATION") else "INFO",
+                           result=result, detail=str(detail), physical_metrics=physical_metrics,
+                           native_metrics=native_metrics, virtual_metrics=getattr(detail, "virtual_metrics", None))
+                diag.event("certificate.export.start", output=str(Path(self.output).absolute()))
 
                 try:
                     if (
@@ -496,6 +586,7 @@ class App:
                     )
 
                 except Exception as exc:
+                    diag.failure("certificate.export.exception", exc)
                     outcome = OperationReport(
                         technical_result=result,
                         technical_detail=detail,
@@ -503,6 +594,10 @@ class App:
                         export_error=f"{type(exc).__name__}: {exc}",
                     )
 
+                diag.event("certificate.export.result", "ERROR" if not outcome.exported else "INFO",
+                           exported=outcome.exported, result=outcome.technical_result,
+                           method=outcome.method, path=outcome.path, export_error=outcome.export_error,
+                           recoverable=outcome.recoverable)
                 records.append((d, outcome))
                 batch.finish(d.path, outcome.batch_state)
 
@@ -520,6 +615,9 @@ class App:
 
                 storage_guard.check()
 
+            diag.CURRENT.set(None)
+            for journal in journals.values():
+                journal.emit("batch.finalization.start")
             self.batch_control.begin_finalization()
             self.events.put(("finalizing", None))
 
@@ -544,9 +642,13 @@ class App:
                             self.document_recovery.end,
                             client,
                             tech,
+                            **({"computer_snapshot": computer_snapshot}
+                               if all(value is None for value in primaries.values()) else {}),
                         )
 
                 except Exception as exc:
+                    for journal in journals.values():
+                        journal.emit("recap.exception", "ERROR", exception=diag.exception_data(exc))
                     recap_error = f"{type(exc).__name__}: {exc}"
 
             final_result = InterventionResult(
@@ -556,6 +658,8 @@ class App:
             )
 
         except Exception as exc:
+            for journal in journals.values():
+                journal.emit("batch.exception", "ERROR", exception=diag.exception_data(exc))
             self.batch_control.begin_finalization()
 
             processed_paths = {
@@ -580,6 +684,29 @@ class App:
         if self.document_recovery is not None:
             self.document_recovery.end = now()
 
+        journal_errors = []
+        try:
+            outcomes = {disk.path: outcome for disk, outcome in final_result.records}
+            for disk_path, journal in journals.items():
+                outcome = outcomes.get(disk_path)
+                success = bool(outcome and outcome.successful and not final_result.recap_failed
+                               and not final_result.internal_error)
+                try:
+                    if not journal.finish(success, status=final_result.status,
+                                          report_path=outcome.path if outcome else None,
+                                          recap_path=final_result.recap_path,
+                                          internal_error=final_result.internal_error,
+                                          recap_error=final_result.recap_error):
+                        journal_errors.append(journal.last_error or "Diagnostic incomplet")
+                except Exception as exc:
+                    journal_errors.append(str(exc))
+                    journal.close()
+        finally:
+            logging.getLogger().removeHandler(handler)
+            diag.CURRENT.reset(journal_scope)
+        if journal_errors:
+            final_result = replace(final_result, internal_error="; ".join(
+                x for x in (final_result.internal_error, "Journal: " + "; ".join(journal_errors)) if x))
         self.events.put(("done", final_result))
 
     def poll(self):

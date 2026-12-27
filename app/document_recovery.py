@@ -29,6 +29,7 @@ class DocumentRecovery:
         self.client = client
         self.technician = technician
         self.recap = None
+        self.computer_snapshot = None
 
     def save_recap(self, records):
         root = self.guard.check()
@@ -51,6 +52,7 @@ class DocumentRecovery:
                 self.end,
                 self.client,
                 self.technician,
+                computer=self.computer_snapshot if all(flag is None for flag in self.primaries.values()) else None,
             )
 
         try:

@@ -67,7 +67,7 @@ def normalize_identity(data):
 def capture_identity(inventory, primaries, reader=None):
     """Capture identity once, before processing any support."""
 
-    if not any(primaries.values()):
+    if not any(flag is True or flag is None for flag in primaries.values()):
         return {}
 
     if not inventory:
@@ -83,12 +83,12 @@ def capture_identity(inventory, primaries, reader=None):
 
 
 def identity_for_support(snapshot, primary):
-    """Expose computer identity only for the system disk."""
+    """Preserve legacy roles; None identifies the processing host for any disk."""
 
-    if type(primary) is not bool:
+    if primary is not None and type(primary) is not bool:
         raise ValueError("Invalid system disk flag")
 
-    if not primary:
+    if primary is False:
         return {}
 
     return normalize_identity(snapshot)

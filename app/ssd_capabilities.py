@@ -41,7 +41,8 @@ def probe_capabilities(disk):
 
     authorize_probe(disk)
 
-    result = subprocess.run(
+    from diagnostic_journal import trace_command
+    result = trace_command(subprocess.run,
         command,
         capture_output=True,
         text=True,

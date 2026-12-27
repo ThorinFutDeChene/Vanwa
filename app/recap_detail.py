@@ -17,6 +17,7 @@ from report_detail import (
     format_date,
     format_capacity,
     format_duration,
+    system_disk_label,
     show_report,
 )
 
@@ -172,17 +173,25 @@ def build_recap_sections(recap):
         (
             "Bilan technique et documentaire",
             (
-                ("Simulations réussies", counts["technical_success"]),
+                ("Simulations réussies" if recap["simulation"] else "Traitements réussis", counts["technical_success"]),
                 ("Échecs techniques", counts["technical_failure"]),
                 ("Annulations", counts["cancelled"]),
                 ("Rapports enregistrés", counts["exported"]),
                 ("Échecs export", counts["export_failed"]),
                 ("Succès complets", counts["successful"]),
-                ("Simulation", "Oui"),
-                ("Effacement physique vérifié", "Non"),
+                ("Simulation", "Oui" if recap["simulation"] else "Non"),
+                ("Effacement physique vérifié", "Oui" if recap["physical_verified"] else "Non"),
             ),
         ),
     ]
+
+    if recap["schema_version"] == 2:
+        pc = recap["computer"]
+        sections.append(("Ordinateur de traitement", (
+            ("Marque", pc["Marque"]), ("Modèle", pc["Modèle"]),
+            ("Numéro de série", pc["N° de série"]),
+            ("UUID de l’ordinateur", pc.get("UUID système", "Non disponible")),
+        )))
 
     for number, support in enumerate(recap["supports"], 1):
         sections.append((
@@ -199,9 +208,9 @@ def build_recap_sections(recap):
                 ("Interface", support["transport"]),
                 (
                     "Disque système",
-                    "Oui" if support["system_disk"] else "Non",
+                    system_disk_label(support["system_disk"]),
                 ),
-                ("Méthode simulée", support["method"]),
+                ("Méthode physique" if "native_ssd_metrics" in support or "physical_hdd_metrics" in support else "Méthode simulée", support["method"]),
                 ("Résultat technique", support["technical_result"]),
                 ("Détail du contrôle", support["technical_detail"]),
                 (

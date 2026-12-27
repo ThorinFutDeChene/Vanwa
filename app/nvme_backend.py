@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import struct
 import time
 
 from dataclasses import dataclass
@@ -143,6 +144,23 @@ def prepare_operation(preflight, requested_method=None):
 
 
 def parse_sanitize_log(data):
+    if isinstance(data, bytes):
+        if len(data) != 512:
+            return SanitizeLog(NVMeState.UNKNOWN)
+
+        progress, status, command = struct.unpack_from(
+            "<HHI", data
+        )
+
+        if status & 7 != 2 and progress != 65535:
+            return SanitizeLog(NVMeState.UNKNOWN)
+
+        data = {
+            "sprog": progress,
+            "sstat": status,
+            "scdw10": command,
+        }
+
     try:
         if isinstance(data, str):
             data = json.loads(data)
@@ -308,8 +326,9 @@ class NativeNVMe:
 
         return current.capabilities
 
-    def invoke(self, command, options=(), timeout=30):
-        result = self.runner(
+    def invoke(self, command, options=(), timeout=30, *, binary=False):
+        from diagnostic_journal import trace_command
+        result = trace_command(self.runner,
             [
                 "/usr/sbin/nvme",
                 command,
@@ -318,7 +337,7 @@ class NativeNVMe:
             ],
             pass_fds=(self.controller_fd,),
             capture_output=True,
-            text=True,
+            text=not binary,
             check=False,
             timeout=timeout,
             env={
@@ -346,9 +365,19 @@ class NativeNVMe:
         return data
 
     def read_status(self):
-        return parse_sanitize_log(
-            self.read_json("sanitize-log")
+        result = self.invoke(
+            "sanitize-log",
+            ("-b",),
+            binary=True,
         )
+
+        if result.returncode != 0:
+            raise OSError("Native Sanitize log interrogation failed")
+
+        if type(result.stdout) is not bytes:
+            raise ValueError("Invalid binary Sanitize response")
+
+        return parse_sanitize_log(result.stdout)
 
     def read_geometry(self):
         return parse_format_geometry(
@@ -598,6 +627,8 @@ def supervise(
         raise PermissionError("Unsupported NVMe operation")
 
     except Exception as exc:
+        from diagnostic_journal import wire, exception_data
+        wire("nvme.engine.exception", "ERROR", exception=exception_data(exc))
         return result(
             NVMeState.UNKNOWN if attempted else NVMeState.FAILED,
             type(exc).__name__ + ": " + str(exc),

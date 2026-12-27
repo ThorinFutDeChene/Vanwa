@@ -20,6 +20,7 @@ from native_report import (
 )
 
 SCHEMA_VERSION = 2
+UNCLASSIFIED_SCHEMA_VERSION = 3
 
 # Physical measurements are never inferred from simulated progress.
 TECHNICAL_FIELDS = (
@@ -37,7 +38,7 @@ def simulation_metrics(disk, primary):
     metrics = {key: {'status': 'unavailable', 'value': None}
                for key in TECHNICAL_FIELDS}
     metrics['apparent_capacity_bytes'] = {'status': 'simulation', 'value': disk.size}
-    if not primary:
+    if primary is False:
         metrics['system_uuid']['status'] = 'not_applicable'
     return metrics
 
@@ -52,7 +53,10 @@ def validate_metrics(metrics, support):
         if key == 'apparent_capacity_bytes':
             if status != 'simulation' or type(value) is not int or value != support['capacity_bytes']:
                 raise ValueError('Capacite simulee incoherente')
-        elif key == 'system_uuid' and not support['system_disk']:
+        elif key == 'system_uuid' and support['system_disk'] is None:
+            if status != 'unavailable' or value is not None:
+                raise ValueError('UUID du support système non établi')
+        elif key == 'system_uuid' and support['system_disk'] is False:
             if status != 'not_applicable' or value is not None:
                 raise ValueError('UUID hors support systeme')
         elif key == 'system_uuid' and status == 'measured':
@@ -83,6 +87,29 @@ def clean(value):
     return str(value or "").strip() or "Non disponible"
 
 
+def validate_processing_computer(computer):
+    """Host identity is distinct from the role/UUID of the erased disk."""
+    if not isinstance(computer, dict) or not set(PC_FIELDS) <= set(computer) <= set(PC_FIELDS) | {"UUID système"}:
+        raise ValueError("Identification ordinateur de traitement invalide")
+    for key in PC_FIELDS:
+        if not isinstance(computer[key], str) or not computer[key].strip():
+            raise ValueError("Identification ordinateur de traitement incomplète")
+    if "UUID système" in computer:
+        value = computer["UUID système"]
+        try:
+            ident = UUID(value)
+            if str(ident) != value or ident.int in (0, (1 << 128) - 1):
+                raise ValueError("UUID ordinateur invalide")
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("UUID ordinateur invalide") from exc
+    return computer
+
+
+def processing_computer(pc):
+    from computer_identity import normalize_identity
+    return validate_processing_computer(normalize_identity(pc))
+
+
 def create_report(
     disk,
     primary,
@@ -98,11 +125,11 @@ def create_report(
     physical_metrics=None,
     native_metrics=None,
 ):
-    if type(primary) is not bool:
+    if primary is not None and type(primary) is not bool:
         raise ValueError("Identification système invalide")
 
     report = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": UNCLASSIFIED_SCHEMA_VERSION if primary is None else SCHEMA_VERSION,
         "document_type": "disk_erasure_report",
         "report_id": new_id(),
         "engine": {
@@ -123,7 +150,7 @@ def create_report(
         "computer": {
             key: clean(pc.get(key))
             for key in PC_FIELDS
-        } if primary else None,
+        } if primary else processing_computer(pc) if primary is None else None,
         "operation": {
             "method": method,
             "started_at": start.isoformat(),
@@ -188,7 +215,7 @@ def validate_report(report):
     try:
         if (
             type(report["schema_version"]) is not int
-            or report["schema_version"] not in (1, SCHEMA_VERSION)
+            or report["schema_version"] not in (1, SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION)
         ):
             raise ValueError("Version de schéma incompatible")
 
@@ -209,7 +236,7 @@ def validate_report(report):
                 or "native_ssd_metrics" in report
             ):
                 raise ValueError("Mesures physiques hors contexte")
-        elif report["schema_version"] != 2:
+        elif report["schema_version"] not in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION):
             raise ValueError("Rapport physique incompatible")
 
         ident = report["report_id"]
@@ -261,12 +288,15 @@ def validate_report(report):
 
         primary = support["system_disk"]
 
-        if type(primary) is not bool:
+        unclassified = report["schema_version"] == UNCLASSIFIED_SCHEMA_VERSION
+        if (unclassified and primary is not None) or (not unclassified and type(primary) is not bool):
             raise ValueError("Identification système invalide")
 
         computer = report["computer"]
 
-        if primary:
+        if unclassified:
+            validate_processing_computer(computer)
+        elif primary:
             if not isinstance(computer, dict):
                 raise ValueError("Identification PC absente")
 
@@ -316,7 +346,7 @@ def validate_report(report):
         ):
             raise ValueError("Durée incohérente")
 
-        if report["schema_version"] == 2:
+        if report["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION):
             if report["simulation"]:
                 validate_metrics(report["technical_metrics"], support)
             else:

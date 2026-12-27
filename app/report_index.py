@@ -22,7 +22,7 @@ class ReportEntry:
     capacity_bytes: int
     technology: str
     transport: str
-    system_disk: bool
+    system_disk: bool | None
     method: str
     result: str
     client: str
@@ -30,6 +30,7 @@ class ReportEntry:
     engine: str
     engine_version: str
     simulation: bool
+    processing_computer: dict | None = None
 
     @classmethod
     def from_report(cls, path, report):
@@ -61,6 +62,7 @@ class ReportEntry:
             engine=engine["name"],
             engine_version=engine["version"],
             simulation=report["simulation"],
+            processing_computer=report["computer"] if support["system_disk"] is None else None,
         )
 
 
@@ -72,7 +74,7 @@ class RecapSupport:
     capacity_bytes: int
     technology: str
     transport: str
-    system_disk: bool
+    system_disk: bool | None
     method: str
     technical_result: str
     technical_detail: str
@@ -102,6 +104,7 @@ class RecapEntry:
     exported: int
     export_failed: int
     successful: int
+    processing_computer: dict | None = None
 
     @property
     def successful_intervention(self):
@@ -137,6 +140,7 @@ class RecapEntry:
             engine_version=engine["version"],
             simulation=recap["simulation"],
             supports=supports,
+            processing_computer=recap.get("computer"),
             **recap["counts"],
         )
 
@@ -393,6 +397,9 @@ def build_index(root):
                 if getattr(report, field)
                 != getattr(support, field)
             ]
+
+            if support.system_disk is None and report.processing_computer != recap.processing_computer:
+                mismatches.append("processing_computer")
 
             if report.result != support.technical_result:
                 mismatches.append("result")

@@ -57,6 +57,7 @@ def record_recap(
     end,
     client="",
     technician="",
+    computer_snapshot=None,
 ):
     """Save a recap only for multisupport interventions."""
 
@@ -83,6 +84,7 @@ def record_recap(
         end,
         client,
         technician,
+        computer=computer_snapshot,
     )
 
     return save_recap(root, recap)

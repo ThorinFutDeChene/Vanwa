@@ -1,8 +1,8 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev3
-Checkpoint: P03.8c1
+Version: 0.1.0-dev4 (development candidate)
+Checkpoint: P07.8
 
 ## Architecture
 
@@ -190,3 +190,17 @@ P05.7 documentary qualification:
 - Recheck cancellation after explicit native confirmation.
 - Recheck cancellation before temporary ATA security activation.
 - No physical erasure performed during automated qualification.
+
+## P07 — diagnostic, ergonomie et qualification
+
+P07.1/P07.2/P07.2a : journal persistant, diagnostic structuré IA et correction de
+compatibilité ; P07.3 : information batterie, veille Live et contrastes. Base locale
+Lenovo qualifiée 1 440 tests. P07.4/P07.5/P07.6/P07.7 : voir
+[P07.4-P07.7-reprise.md](P07.4-P07.7-reprise.md) pour le candidat intégrant une
+confirmation globale, la traçabilité hôte de tous les supports, le précontrôle de
+publication documentaire et le hook de démarrage idempotent. Qualification
+logicielle indépendante du matériel. Le Manager doit accompagner le nouvel Eraser
+(report v3, recap v2, lecture historique conservée). P07.8 : recette Lenovo, nouvelle
+version DEV distincte, reconstruction ISO et publication après qualification ;
+P07.9 : essais physiques encadrés, dont montage réel, boot, énergie et persistance
+sur la clé. Aucun succès d'effacement réel n'est déduit des tests logiciels.

@@ -18,6 +18,7 @@ from recap_storage import load_recap
 from report_detail import build_sections
 from recap_detail import build_recap_sections
 from signature_storage import list_signatures, load_signature
+from diagnostic_view import show_diagnostics
 
 def portable_root():
     # Frozen executables must use their actual location, not the extraction directory.
@@ -273,7 +274,7 @@ def main():
             if path.name.startswith('VANWA-RECAP-'): show_recap(window,root,path)
             else: show_report(window,load_report(path))
     buttons=ttk.Frame(window, padding=10); buttons.pack(fill='x')
-    for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export)]: ttk.Button(buttons,text=label,command=action).pack(side='left')
+    for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export),('Diagnostics IA',lambda: show_diagnostics(window, portable_root()))]: ttk.Button(buttons,text=label,command=action).pack(side='left')
     status=tk.StringVar(); ttk.Label(window,textvariable=status).pack(fill='x')
     query.trace_add('write',refresh); refresh(); window.mainloop()
 
@@ -322,6 +323,40 @@ def qualification(gui=False):
                    'logo': str(Path(__file__).parent / 'assets/thorinux_logo.png')}, root)
         if not target.read_bytes().startswith(b'%PDF-') or source.read_bytes() != original:
             raise RuntimeError('Export PDF incorrect ou rapport modifie')
+        # Test the new unclassified role through the relocated Manager as well.
+        from recap_schema import create_recap, serialize_recap
+        from recap_storage import recap_relative_path
+        from report_detail import build_sections
+        host = {'Marque': 'Recette fictive', 'Modèle': 'PC de recette', 'N° de série': 'HOST-QUALIFICATION'}
+        reports = []
+        supports = []
+        for disk in fixtures()[:2]:
+            doc = create_report(disk, None, host, start, start + timedelta(seconds=1),
+                                'Simulation', 'SIMULATION', 'Aucun octet ecrit', 'Client de recette')
+            path = root / report_relative_path(doc)
+            path.write_text(serialize_report(doc), encoding='utf-8')
+            reports.append((path, doc))
+            supports.append({**doc['support'], 'method': doc['operation']['method'],
+                'technical_metrics': doc['technical_metrics'], 'technical_result': 'SIMULATION',
+                'technical_detail': doc['operation']['verification_detail'],
+                'exported': True, 'export_error': '', 'report_id': doc['report_id']})
+        recap = create_recap(supports, start, start + timedelta(seconds=1), 'Client de recette', computer=host)
+        recap_path = root / recap_relative_path(recap)
+        recap_path.write_text(serialize_recap(recap), encoding='utf-8')
+        index = build_index(root)
+        if len(index.reports) != 3 or len(index.recaps) != 1 or index.issues:
+            raise RuntimeError('Index de traçabilité invalide')
+        for path, doc in reports:
+            if load_report(path) != doc or doc['computer'] != host or doc['support']['system_disk'] is not None:
+                raise RuntimeError('Rapport de traçabilité invalide')
+            if 'Ordinateur de traitement' not in dict(build_sections(doc)):
+                raise RuntimeError('Ordinateur absent de la présentation')
+        for number, path in enumerate([reports[0][0], recap_path]):
+            out = Path(tmp) / f'tracabilite-{number}.pdf'
+            before = path.read_bytes()
+            export_pdf(path, out, {'nom': 'Entreprise de recette'}, root)
+            if not out.read_bytes().startswith(b'%PDF-') or path.read_bytes() != before:
+                raise RuntimeError('Export de traçabilité incorrect')
         if not documents_directory().is_dir():
             raise RuntimeError('Dossier Documents indisponible')
         if gui:

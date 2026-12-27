@@ -28,16 +28,22 @@ def admissible(disk):
             and not disk.blocked
         )
 
+    blockers = {
+        reason.strip()
+        for reason in disk.blocked.split(";")
+        if reason.strip()
+    }
+
     if disk.kind == "SSD":
         return (
             disk.transport in ("ata", "sata")
-            and disk.blocked in NATIVE_BLOCKERS
+            and blockers <= NATIVE_BLOCKERS
         )
 
     if disk.kind == "NVMe":
         return (
             disk.transport == "nvme"
-            and disk.blocked in NATIVE_BLOCKERS | {
+            and blockers <= NATIVE_BLOCKERS | {
                 "Transport non qualifié",
                 "Transport non qualifie",
             }

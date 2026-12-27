@@ -9,6 +9,7 @@ from math import isfinite
 
 from core import live_environment, fixtures
 from physical_result import PhysicalResult, validate
+from diagnostic_journal import event as diagnostic_event
 
 
 WORKER = [
@@ -37,6 +38,15 @@ def receive(line):
         raise RuntimeError("Invalid SSD worker response")
 
     return event
+
+
+def receive_response(stream):
+    while True:
+        event = receive(stream.readline())
+        if event.get('type') != 'diagnostic':
+            return event
+        packet = event['diagnostic']
+        diagnostic_event(packet['event'], packet['severity'], durable=packet.get('durable', True), **packet['data'])
 
 
 def validate_plan(disk, plan, method):
@@ -127,7 +137,9 @@ def execute(
             "method": requested_method,
         })
 
-        event = receive(proc.stdout.readline())
+        event = receive_response(proc.stdout)
+        diagnostic_event('ssd.worker.preparation', 'ERROR' if event.get('type') == 'error' else 'INFO',
+                         response=event)
 
         if event.get("type") != "prepared":
             raise RuntimeError("SSD preparation failed")
@@ -149,7 +161,7 @@ def execute(
         if cancelled() or not confirm(plan) or cancelled():
             send(proc, {"action": "cancel"})
 
-            event = receive(proc.stdout.readline())
+            event = receive_response(proc.stdout)
 
             if (
                 event.get("type") != "cancelled"
@@ -190,8 +202,20 @@ def execute(
             for line in proc.stdout:
                 event = receive(line)
                 kind = event.get("type")
+                if kind == 'diagnostic':
+                    packet = event['diagnostic']
+                    diagnostic_event(packet['event'], packet['severity'], durable=packet.get('durable', True), **packet['data'])
+                    continue
+                if kind != "progress":
+                    diagnostic_event('ssd.worker.response', 'ERROR' if kind == 'error' else 'INFO', response=event)
+
+                if kind == "error" and result is not None:
+                    diagnostic_event("ssd.worker.post_result_error", "WARNING",
+                                     error=event.get("error"), diagnostic=event.get("diagnostic"))
+                    continue
 
                 if result is not None:
+                    diagnostic_event("ssd.worker.event_after_result", "ERROR", event_type=kind)
                     raise RuntimeError(
                         "Unexpected event after result"
                     )

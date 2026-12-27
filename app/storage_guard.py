@@ -2,12 +2,17 @@
 
 import errno
 import os
+import json
+import stat
+import uuid
 
 from dataclasses import dataclass
 from pathlib import Path
 
 from certificates import validate_destination
-from document_storage import open_directory_chain
+from document_storage import (open_directory_chain, save_document,
+    read_regular_at, verify_directory_identity,
+    unlink_owned_at, sync_directory_fd)
 
 
 def mount_id(fd):
@@ -111,3 +116,48 @@ class StorageGuard:
                 )
 
         return self.root
+
+
+    def qualify_publication(self, date):
+        """Exercise the exact atomic JSON publication path before physical work.
+
+        Only a unique hidden inert probe is created; it is never a certificate.
+        No fallback is permitted if the real filesystem cannot publish safely.
+        """
+        from datetime import date as date_type
+        if type(date) is not date_type:
+            raise ValueError("Date de qualification invalide")
+        nonce = uuid.uuid4().hex
+        name = f".vanwa-qualification-{nonce}.json"
+        document = {"type": "vanwa.storage_probe", "id": nonce}
+        payload = (json.dumps(document, sort_keys=True) + "\n").encode("utf-8")
+        relative = Path(date.isoformat()) / name
+        self.check()
+
+        def load_probe(path):
+            directory_fd = open_directory_chain(path.parent)
+            try:
+                return json.loads(read_regular_at(directory_fd, path.name))
+            finally:
+                os.close(directory_fd)
+
+        path = save_document(
+            self.root, relative, payload, document,
+            validate_destination=lambda root: self.check(),
+            loader=load_probe,
+        )
+        fd = open_directory_chain(path.parent)
+        try:
+            verify_directory_identity(path.parent, fd)
+            metadata = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(metadata.st_mode) or read_regular_at(fd, name) != payload:
+                raise OSError("Sonde de qualification substituée")
+            self.check(probe=False)
+            if not unlink_owned_at(fd, name, (metadata.st_dev, metadata.st_ino)):
+                raise OSError("Nettoyage de la sonde de qualification non confirmé")
+            sync_directory_fd(fd)
+            verify_directory_identity(path.parent, fd)
+        finally:
+            os.close(fd)
+        self.check(probe=False)
+        return True

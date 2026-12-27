@@ -29,7 +29,8 @@ def parse_dco(output):
     return int(match.group(1))
 
 def query(fd, option):
-    return subprocess.check_output(
+    from diagnostic_journal import trace_command
+    return trace_command(subprocess.check_output,
         ["hdparm", option, f"/proc/self/fd/{fd}"], text=True, timeout=20, pass_fds=(fd,),
         env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
 

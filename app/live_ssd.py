@@ -88,6 +88,12 @@ def run_session(
 
     guard.check()
 
+    from diagnostic_journal import smart_snapshot, wire, exception_data
+    wire("ssd.worker.preflight", device=disk.path, serial=disk.serial,
+         capacity=disk.size, technology=disk.kind)
+    smart_snapshot(disk, "before")
+    guard.check()
+
     plan = planner(disk, request["method"])
 
     token = secrets.token_hex(32)
@@ -114,22 +120,24 @@ def run_session(
     guard.check()
 
     stop = threading.Event()
+    operation_done = threading.Event()
 
     def listen():
         try:
             message = read_message(source)
-
             if message != {"action": "cancel"}:
+                wire("ssd.worker.input.unexpected", "ERROR", message=message)
                 stop.set()
                 return
-
             stop.set()
-
-        except Exception:
-            stop.set()
+        except Exception as exc:
+            if not operation_done.is_set():
+                wire("ssd.worker.input.exception", "WARNING", exception=exception_data(exc))
+                stop.set()
 
     threading.Thread(
         target=listen,
+        name="vanwa-ssd-input",
         daemon=True,
     ).start()
 
@@ -144,15 +152,29 @@ def run_session(
             "phase": phase,
         })
 
-    result = executor(
-        disk,
-        expected_plan=plan,
-        recovery_store=ATARecoveryStore(guard),
-        progress=progress,
-        cancelled=cancelled,
-    )
+    wire("ssd.worker.engine.start", method=plan.method, device=disk.path)
+    try:
+        result = executor(
+            disk,
+            expected_plan=plan,
+            recovery_store=ATARecoveryStore(guard),
+            progress=progress,
+            cancelled=cancelled,
+        )
+    except BaseException:
+        operation_done.set()
+        smart_snapshot(disk, "after")
+        guard.check()
+        raise
 
     validate(result)
+    wire("ssd.worker.engine.result", "ERROR" if not result.successful else "INFO",
+         state=result.state, method=result.method, detail=result.detail,
+         elapsed=result.elapsed, confirmed=result.completion_confirmed)
+    operation_done.set()
+    emit({"type": "result", "result": result.to_dict()})
+    smart_snapshot(disk, "after")
+    guard.check()
 
     emit({
         "type": "result",
@@ -161,34 +183,49 @@ def run_session(
 
 
 def main():
-    if os.geteuid() != 0 or not live_environment():
-        raise PermissionError("Privileged Vanwa Live required")
+    from diagnostic_journal import (
+        WIRE, install_hooks, start_kernel_monitor, wire, exception_data,
+    )
 
-    guard = StorageGuard.capture(CERTIFICATE_ROOT)
+    output_lock = threading.Lock()
 
     def emit(message):
-        print(
-            json.dumps(message, allow_nan=False),
-            flush=True,
-        )
+        with output_lock:
+            print(
+                json.dumps(message, allow_nan=False),
+                flush=True,
+            )
+
+    token = WIRE.set(
+        lambda packet: emit({"type": "diagnostic", "diagnostic": packet})
+    )
+    install_hooks()
+    monitor = start_kernel_monitor()
 
     try:
+        if os.geteuid() != 0 or not live_environment():
+            raise PermissionError("Privileged Vanwa Live required")
+
+        guard = StorageGuard.capture(CERTIFICATE_ROOT)
         run_session(
             sys.stdin,
             emit,
             guard=guard,
         )
+        return 0
 
     except Exception as exc:
-        # Do not expose native command arguments or credentials.
+        wire("ssd.worker.exception", "ERROR", exception=exception_data(exc))
         emit({
             "type": "error",
             "error": type(exc).__name__,
+            "diagnostic": exception_data(exc, include_message=False),
         })
         return 1
 
-    return 0
-
+    finally:
+        monitor.stop()
+        WIRE.reset(token)
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -9,7 +9,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from execution_guard import authorize_probe
-from nvme_caps import parse_controller, NVMeCapabilities
+from nvme_caps import parse_controller, NVMeCapabilities, uint
 from nvme_scope import (
     NVMeScope,
     validate_scope,
@@ -24,7 +24,8 @@ class NVMeEvidence:
 
 
 def native_json(*args):
-    result = subprocess.run(
+    from diagnostic_journal import trace_command
+    result = trace_command(subprocess.run,
         ["nvme", *args, "-o", "json"],
         capture_output=True,
         text=True,
@@ -47,7 +48,67 @@ def namespace_inventory(data):
     if "nsid_list" not in data:
         raise PermissionError("Missing namespace inventory")
 
-    return validate_namespace_ids(data["nsid_list"])
+    values = data["nsid_list"]
+
+    if not isinstance(values, (list, tuple)):
+        raise PermissionError("Invalid namespace inventory")
+
+    if all(type(value) is int for value in values):
+        return validate_namespace_ids(values)
+
+    if all(
+        type(value) is dict and set(value) == {"nsid"}
+        for value in values
+    ):
+        return validate_namespace_ids(
+            [value["nsid"] for value in values]
+        )
+
+    raise PermissionError("Invalid namespace inventory format")
+
+
+def allocated_inventory(controller, identity, active, nsid):
+    try:
+        return namespace_inventory(
+            native_json("list-ns", controller, "--all")
+        )
+    except subprocess.CalledProcessError as exc:
+        # Only the explicit unsupported-field response is eligible.
+        unsupported = False
+
+        for raw in (exc.stdout, exc.stderr):
+            try:
+                error = json.loads(raw or "")
+            except (ValueError, TypeError):
+                continue
+
+            if (
+                isinstance(error, dict)
+                and error.get("type") == "nvme"
+                and isinstance(error.get("error"), str)
+                and error["error"].startswith(
+                    "Invalid Field in Command:"
+                )
+            ):
+                unsupported = True
+
+        if not unsupported:
+            raise
+
+        # NN bounds the valid NSIDs. With NN=1 and NSID=1
+        # active, no additional valid namespace ID exists.
+        if (
+            uint(identity["oacs"], 16) & 0x08
+            or uint(identity["nn"], 32) != 1
+            or uint(identity.get("mnan", 0), 32) not in (0, 1)
+            or active != (1,)
+            or nsid != 1
+        ):
+            raise PermissionError(
+                "Allocated namespace scope not established"
+            ) from exc
+
+        return (1,)
 
 
 def read_namespace_id(path):
@@ -95,8 +156,8 @@ def collect_once(disk):
         native_json("list-ns", controller)
     )
 
-    allocated = namespace_inventory(
-        native_json("list-ns", controller, "--all")
+    allocated = allocated_inventory(
+        controller, identity, active, nsid
     )
 
     scope = validate_scope(

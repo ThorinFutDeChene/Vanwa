@@ -10,13 +10,13 @@ lost, gone or departed.
 ## Components
 
 - Vanwa Eraser: standalone bootable disk erasure environment.
-- Vanwa Manager: planned Windows and Linux report manager.
+- Vanwa Manager: portable Windows and Linux report manager (development).
 
 ## Project status
 
-Version: 0.1.0-dev3
+Version: 0.1.0-dev4 (development candidate)
 
-Development checkpoint: P03.8c1
+Development checkpoint: P07.8
 
 WARNING: Development version.
 Physical HDD integration is present; hardware qualification remains required.
@@ -89,3 +89,11 @@ failed Manager install; a different ISO or existing Manager is refused. Use the
 explicit Manager update/recovery commands above for an existing installation.
 The two-argument ISO-only command remains available. The partition must already
 be mounted and provisioned with the boot manager; no formatting is performed.
+
+## DEV4 ISO construction
+
+From a clean local DEV4 commit, `bash scripts/build-iso.sh` builds a hybrid
+image in a new `dist/Vanwa-v0.1.0-dev4-build.*` directory. The SHA-256,
+embedded-source verification and El Torito report are retained with the ISO.
+No device is prepared or erased by this build. Actual BIOS/UEFI/Secure Boot
+and FAT/exFAT acceptance remain separate. See `docs/P07.8-dev4.md`.

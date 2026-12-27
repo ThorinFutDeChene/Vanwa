@@ -60,7 +60,8 @@ class NativeATA:
     def invoke(self, options, timeout=30):
         self.check_target()
 
-        result = self.runner(
+        from diagnostic_journal import trace_command
+        result = trace_command(self.runner,
             [
                 "/usr/sbin/hdparm",
                 *options,
@@ -264,7 +265,9 @@ def supervise_security(
         progress(100, "ATA Secure Erase termine")
         return final
 
-    except Exception:
+    except Exception as exc:
+        from diagnostic_journal import wire, exception_data
+        wire("ata.security.exception", "ERROR", exception=exception_data(exc, include_message=False))
         # Never export a password through exception details or logs.
         return result(
             ATAState.UNKNOWN if attempted else ATAState.FAILED,

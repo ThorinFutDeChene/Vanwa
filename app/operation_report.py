@@ -112,7 +112,7 @@ def record_operation(
     if result not in allowed:
         raise ValueError("Resultat technique invalide")
 
-    if type(primary) is not bool:
+    if primary is not None and type(primary) is not bool:
         raise ValueError("Identification systeme invalide")
 
     decision = recipe_decision(disk)
@@ -171,6 +171,8 @@ def record_operation(
             storage_guard.check()
 
     except Exception as exc:
+        from diagnostic_journal import failure
+        failure("certificate.storage.exception", exc)
         return OperationReport(
             technical_result=result,
             technical_detail=detail,

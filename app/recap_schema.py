@@ -3,12 +3,14 @@
 import json
 import re
 import uuid
-from report_schema import validate_metrics, validate_physical_report
+from report_schema import (validate_metrics, validate_physical_report,
+                           validate_processing_computer, processing_computer)
 
 from datetime import datetime
 from identity import ERASER_NAME, VERSION
 
 SCHEMA_VERSION = 1
+UNCLASSIFIED_SCHEMA_VERSION = 2
 
 RESULTS = frozenset({
     "SIMULATION",
@@ -87,11 +89,17 @@ def create_recap(
     end,
     client="",
     technician="",
+    computer=None,
 ):
     supports = [dict(s) for s in supports]
+    unclassified = bool(supports) and all(s["system_disk"] is None for s in supports)
+    if unclassified and computer is None:
+        raise ValueError("Ordinateur de traitement absent")
+    if not unclassified and computer is not None:
+        raise ValueError("Ordinateur hors récapitulatif non classé")
 
     recap = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": UNCLASSIFIED_SCHEMA_VERSION if unclassified else SCHEMA_VERSION,
         "document_type": "disk_erasure_recap",
         "recap_id": (
             f"VANWA-RECAP-{start:%Y%m%d}-"
@@ -118,6 +126,8 @@ def create_recap(
         "counts": compute_counts(supports),
     }
 
+    if unclassified:
+        recap["computer"] = processing_computer(computer)
     return validate_recap(recap)
 
 
@@ -127,7 +137,7 @@ def validate_recap(recap):
     try:
         require(
             type(recap["schema_version"]) is int
-            and recap["schema_version"] == SCHEMA_VERSION,
+            and recap["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION),
             "Version de schéma incompatible",
         )
         require(
@@ -182,6 +192,11 @@ def validate_recap(recap):
         )
 
         supports = recap["supports"]
+        unclassified = recap["schema_version"] == UNCLASSIFIED_SCHEMA_VERSION
+        if unclassified:
+            validate_processing_computer(recap["computer"])
+        elif "computer" in recap:
+            raise ValueError("Ordinateur hors récapitulatif non classé")
 
         require(
             isinstance(supports, list)
@@ -219,7 +234,7 @@ def validate_recap(recap):
                 "Capacité invalide",
             )
             require(
-                type(support["system_disk"]) is bool,
+                support["system_disk"] is None if unclassified else type(support["system_disk"]) is bool,
                 "Identification système invalide",
             )
 
@@ -254,7 +269,7 @@ def validate_recap(recap):
                 if "technical_metrics" in support:
                     validate_metrics(support["technical_metrics"], support)
 
-            primary_count += support["system_disk"]
+            primary_count += support["system_disk"] is True
 
             require(
                 support["technical_result"] in RESULTS,

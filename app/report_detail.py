@@ -29,6 +29,10 @@ def display_value(value):
     return str(value)
 
 
+def system_disk_label(value):
+    return "Non déterminé" if value is None else "Oui" if value else "Non"
+
+
 def format_date(value):
     return datetime.fromisoformat(value).strftime(
         "%d/%m/%Y à %H:%M:%S %z"
@@ -98,22 +102,24 @@ def build_sections(report):
                 ("Interface", support["transport"]),
                 (
                     "Disque système",
-                    "Oui" if support["system_disk"] else "Non",
+                    system_disk_label(support["system_disk"]),
                 ),
             ),
         ),
     ]
 
-    if support["system_disk"]:
+    if support["system_disk"] is not False:
         computer = report["computer"]
-
+        rows = (
+            ("Marque", computer["Marque"]),
+            ("Modèle", computer["Modèle"]),
+            ("Numéro de série", computer["N° de série"]),
+        )
+        if support["system_disk"] is None:
+            rows += (("UUID de l’ordinateur", computer.get("UUID système", "Non disponible")),)
         sections.append((
-            "Identification de l'ordinateur",
-            (
-                ("Marque", computer["Marque"]),
-                ("Modèle", computer["Modèle"]),
-                ("Numéro de série", computer["N° de série"]),
-            ),
+            "Ordinateur de traitement" if support["system_disk"] is None else "Identification de l'ordinateur",
+            rows,
         ))
 
     sections.extend((
@@ -145,7 +151,7 @@ def build_sections(report):
         ),
     ))
 
-    if report["schema_version"] == 2:
+    if report["schema_version"] >= 2:
         labels = (
             "UUID système", "Capacité apparente (octets)", "Capacité réelle (octets)",
             "Algorithme PRNG", "Dernière passe", "Mode de vérification",
