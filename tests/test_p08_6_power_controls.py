@@ -103,20 +103,20 @@ class RealControls(unittest.TestCase):
         root.update();self.assertEqual(app.shutdown_button['text'],'Éteindre le PC');self.assertEqual(app.restart_button['text'],'Redémarrer le PC')
         with patch('ui.ShutdownAudit',return_value=Mock(error='')),patch('ui.messagebox.askyesno',return_value=False),patch('ui.request_poweroff') as request:
             app.restart_button.invoke();request.assert_not_called()
-        self.assertEqual(app.restart_button['state'],'normal')
+        self.assertEqual(str(app.restart_button['state']),'normal')
         entered=threading.Event();release=threading.Event()
         def check(*args,**kwargs):entered.set();release.wait(3);return Reading('BLOCKED','Toujours gelé','fixture.jsonl')
         disk=SimpleNamespace(model='Fixture SSD',serial='fixture',capacity='512 Go')
         view=ATARecheckView(app,disk,check=check)
         self.assertEqual([b['text'] for b in view.power_buttons],['Éteindre le PC','Redémarrer le PC'])
-        view.start();self.assertTrue(entered.wait(1));self.assertTrue(all(b['state']=='disabled' for b in view.power_buttons))
+        view.start();self.assertTrue(entered.wait(1));self.assertTrue(all(str(b['state'])=='disabled' for b in view.power_buttons))
         with patch('ui.request_poweroff') as request:view.power('reboot');request.assert_not_called()
         release.set();deadline=time.monotonic()+3
         while view.active and time.monotonic()<deadline:root.update();time.sleep(.02)
-        self.assertFalse(view.active);self.assertTrue(all(b['state']=='normal' for b in view.power_buttons))
+        self.assertFalse(view.active);self.assertTrue(all(str(b['state'])=='normal' for b in view.power_buttons))
         with patch('ui.ShutdownAudit',return_value=Mock(error='')),patch('ui.messagebox.askyesno',return_value=True),patch('ui.request_poweroff',return_value='REQUESTED') as request:
             view.power_buttons[1].invoke();self.assertEqual(request.call_args.kwargs['action'],'reboot')
-        self.assertTrue(app.shutdown_pending);self.assertTrue(all(b['state']=='disabled' for b in view.power_buttons))
+        self.assertTrue(app.shutdown_pending);self.assertTrue(all(str(b['state'])=='disabled' for b in view.power_buttons))
         view.close();self.assertTrue(view.window.winfo_exists())
 
 if __name__=='__main__':unittest.main()
