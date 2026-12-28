@@ -1,5 +1,8 @@
 """Nonblocking Manager update panel. Offline consultation remains available."""
 from pathlib import Path
+import os
+import shlex
+import tempfile
 from queue import Queue, Empty
 from threading import Thread
 import tkinter as tk
@@ -7,6 +10,48 @@ from tkinter import ttk, messagebox
 from identity import VERSION
 from update_service import MARKER, _regular, check_updates, download_asset, iso_state
 from portable_update import activate, install_root_launcher
+from export_destination import downloads_directory
+
+def native_command(helper, root, iso):
+    """The pasted block stops at the first failure and never runs from USB."""
+    return ('(\nset -eu\nW=$(mktemp -d "$HOME/Vanwa-ISO-install.XXXXXXXX")\n'
+            f'cp -- {shlex.quote(str(helper))} "$W/native_iso_apply.py"\n'
+            f'cd "$W"\npython3 native_iso_apply.py {shlex.quote(str(root))} '
+            f'{shlex.quote(iso.with_suffix(".ticket.json").name)}\n)')
+
+
+def save_native_command(command, root, *, destination=None):
+    """Save an explicit, non-executable host script, without overwriting anything."""
+    root = Path(root).resolve(strict=True)
+    folder = Path(destination if destination is not None else downloads_directory()).resolve(strict=True)
+    if not folder.is_dir() or folder.is_relative_to(root):
+        raise ValueError('Choisir un dossier sur le PC, hors de la clé Vanwa.')
+    # Reject aliases to the same mounted USB filesystem when it is a separate mount.
+    if root.is_mount() and folder.stat().st_dev == root.stat().st_dev:
+        raise ValueError('Choisir un dossier sur le PC, hors de la clé Vanwa.')
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='\n',
+                                         prefix='Vanwa-installer-ISO-', suffix='.sh',
+                                         dir=folder, delete=False) as out:
+            path = Path(out.name)
+            out.write('#!/bin/sh\n# Fermer Vanwa Manager avant de lancer ce script.\n' + command + '\n')
+            out.flush(); os.fsync(out.fileno())
+        return path
+    except OSError:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+
+
+def copy_native_command(window, command):
+    """Check Tk's clipboard while its owner is alive; not a persistence promise."""
+    window.clipboard_clear()
+    window.clipboard_append(command)
+    window.update_idletasks()
+    if window.clipboard_get() != command:
+        raise RuntimeError('Le presse-papiers ne contient pas la commande complète.')
+
 
 class UpdatePanel:
     def __init__(self,window,root):
@@ -17,6 +62,7 @@ class UpdatePanel:
         ttk.Label(window,textvariable=self.state).pack(fill='x',padx=10)
         self.dialog=None
         self.completed={}
+        self.iso_prepared=None
     def _background(self,kind,action):
         if self.busy:
             return
@@ -58,24 +104,38 @@ class UpdatePanel:
                 messagebox.showinfo('Mise à jour Manager','Nouvelle version préparée. Ferme puis relance Vanwa Manager. La version précédente et les rapports restent sur la clé.',parent=self.dialog or self.window)
             else:
                 self.state.set('ISO vérifiée téléchargée ; installation native à effectuer séparément.')
+                self.iso_prepared=path
                 self.native_instructions(path)
         if self.dialog is not None and self.dialog.winfo_exists():
             self._draw()
     def native_instructions(self,path):
-        import os,shlex
         if os.name=='nt':
             messagebox.showinfo('Mise à jour ISO','ISO téléchargée et vérifiée. Brancher la clé sur un PC Linux pour appliquer la mise à jour native protégée. Ne pas reformater.',parent=self.dialog or self.window)
             return
         dialog=tk.Toplevel(self.window);dialog.title('Installer la nouvelle ISO native depuis Linux')
-        ttk.Label(dialog,text='Ferme Vanwa Manager puis exécute ce bloc depuis un terminal. Il sauvegarde la partition de données et demande confirmation avant toute écriture.',wraplength=550,padding=10).pack()
+        ttk.Label(dialog,text='Option recommandée : enregistrer le script sur ce PC. Ferme Vanwa Manager avant de le lancer. Il sauvegarde la partition de données et demande confirmation avant toute écriture.',wraplength=550,padding=10).pack()
         helper=Path(__file__).resolve().parent/'native_iso_apply.py'
-        command=('W=$(mktemp -d "$HOME/Vanwa-ISO-install.XXXXXXXX")\n'
-                 f'cp -- {shlex.quote(str(helper))} "$W/native_iso_apply.py"\n'
-                 f'cd "$W" && python3 native_iso_apply.py {shlex.quote(str(self.root))} {shlex.quote(path.with_suffix(".ticket.json").name)}')
-        text=tk.Text(dialog,width=75,height=5);text.insert('1.0',command);text.configure(state='disabled');text.pack(padx=10,pady=10)
+        command=native_command(helper,self.root,path)
+        text=tk.Text(dialog,width=75,height=8,wrap='word');text.insert('1.0',command);text.configure(state='disabled');text.pack(padx=10,pady=10)
+        feedback=tk.StringVar(master=dialog,value='Si tu copies la commande, colle-la dans le terminal AVANT de fermer Vanwa Manager. Ne la lance qu’après fermeture.')
+        ttk.Label(dialog,textvariable=feedback,wraplength=550,padding=10).pack(fill='x')
         def copy():
-            dialog.clipboard_clear();dialog.clipboard_append(command)
+            try:
+                copy_native_command(dialog,command)
+            except (tk.TclError, RuntimeError) as exc:
+                feedback.set(f'Copie impossible : {exc}. Enregistre plutôt le script sur le PC.')
+            else:
+                feedback.set('Commande copiée et relue. Colle-la dans le terminal maintenant, ferme le Manager puis exécute-la.')
+        def save():
+            try:
+                script=save_native_command(command,self.root)
+            except (OSError,ValueError) as exc:
+                feedback.set(f'Enregistrement impossible : {exc}')
+                return
+            feedback.set(f'Script enregistré : {script}\nFerme Vanwa Manager, puis lance : bash {shlex.quote(str(script))}')
+        ttk.Button(dialog,text='Enregistrer le script sur le PC',command=save).pack(pady=5)
         ttk.Button(dialog,text='Copier la commande',command=copy).pack(pady=5)
+        ttk.Button(dialog,text='Fermer',command=dialog.destroy).pack(pady=5)
     def show(self):
         if self.dialog is not None and self.dialog.winfo_exists():
             self.dialog.lift();return
@@ -94,9 +154,14 @@ class UpdatePanel:
                 done=self.completed.get(component)==c.version
                 text=f'{c.version} — {c.size/1024**2:.1f} Mio'
                 ttk.Label(frame,text=text).pack(anchor='w')
-                ttk.Button(frame,text='Préparer' if component=='manager' else 'Télécharger ISO',
-                    state='disabled' if self.busy or done else 'normal',
-                    command=lambda item=component:self.prepare(item)).pack(anchor='w',pady=(0,8))
+                if component=='iso' and done and self.iso_prepared is not None:
+                    ttk.Button(frame,text='Instructions pour installer l’ISO',
+                        state='disabled' if self.busy else 'normal',
+                        command=lambda:self.native_instructions(self.iso_prepared)).pack(anchor='w',pady=(0,8))
+                else:
+                    ttk.Button(frame,text='Préparer' if component=='manager' else 'Télécharger ISO',
+                        state='disabled' if self.busy or done else 'normal',
+                        command=lambda item=component:self.prepare(item)).pack(anchor='w',pady=(0,8))
             else:
                 ttk.Label(frame,text='Aucune version complète plus récente disponible.').pack(anchor='w',pady=(0,8))
         ttk.Label(frame,text='Aucun effacement ni formatage automatique. Les rapports et les journaux ne sont pas transmis.',wraplength=500).pack(anchor='w',pady=6)

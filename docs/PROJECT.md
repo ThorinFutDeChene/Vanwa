@@ -1,8 +1,8 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev6 (development candidate)
-Checkpoint: P08.2
+Version: 0.1.0-dev7 (Manager-only development candidate)
+Checkpoint: P08.3
 
 ## Architecture
 
@@ -223,3 +223,7 @@ Voir docs/P08.2-ATA-preflight.md et docs/P08.2-reprise.md.
 Les corrections et les tests non destructifs ne valent pas recette matérielle.
 Conserver la clé fonctionnelle et les rapports ; tester la mise à niveau DEV5
 vers la prochaine DEV sans formatage et sans modifier de tag publié.
+
+### P08.3 — Mise à jour ISO sans dépendance au presse-papiers
+
+Manager uniquement : la DEV6 reste la dernière ISO qualifiée. Copie relue avec retour explicite, script personnel sauvegardable hors clé, instructions accessibles après téléchargement. L’outil natif de mise à jour et ses protections restent inchangés.

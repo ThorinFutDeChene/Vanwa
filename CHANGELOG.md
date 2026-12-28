@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-dev6 — P08.2 (candidate; publication gated by qualification)
+## 0.1.0-dev7 — P08.3 (Manager-only candidate)
+
+- Copy the native ISO update command with explicit verification and feedback; paste before leaving the clipboard owner.
+- Save a non-executable script in host Downloads, no overwrite or auto-execution; reopen installation instructions after download.
+- The published ISO remains DEV6; no change to physical write protections.
+
+## 0.1.0-dev6 — P08.2 (published pre-release)
 
 - DEV5 confirmed published; field results on HP show a frozen SATA SSD preflight refusal, no physical erasure.
 - Preserve fail-closed native security checks and explain refusals; distinguish failed interventions from erasure certificates.
