@@ -47,6 +47,83 @@ def radial_image(original, percent, size, angle=0):
     elif percent>0: ImageDraw.Draw(mask).pieslice((0,0,color.width-1,color.height-1),-90,-90+3.6*percent,fill=255)
     return Image.composite(color,gray,mask)
 
+
+def clear_offer_text(disk, blocked):
+    from native_report import CLEAR_SCOPE, CLEAR_LIMITS
+    return (f"{disk.model} — {disk.serial}\n{disk.path} · {disk.size:,} octets\n\n"
+            f"{blocked.reason} ({blocked.code})\n"
+            "Aucune commande native n’a démarré. L’alternative n’est pas encore admise.\n\n"
+            "Objectif proposé : CLEAR (écrasement logique suivi d’une relecture intégrale).\n"
+            f"{CLEAR_SCOPE}\n{CLEAR_LIMITS}\n\n"
+            "Si ton objectif exige PURGE, conserve le refus. "
+            "Modifier explicitement l’objectif vers CLEAR pour demander un nouveau plan ?")
+
+
+def clear_plan_text(disk, plan):
+    from native_report import CLEAR_SCOPE, CLEAR_LIMITS
+    return (f"{disk.model} — {disk.serial}\n"
+            f"Support : {plan['path']} ({plan['major_minor']})\n"
+            f"Capacité accessible : {plan['capacity']:,} octets\n"
+            f"Secteur logique : {plan['logical_sector_size']} octets\n\n"
+            "Méthode : un passage intégral d’écrasement logique, synchronisation, "
+            "puis relecture et contrôle intégral.\n"
+            "Niveau visé : CLEAR, attesté seulement après vérification réussie.\n"
+            f"{CLEAR_SCOPE}\n{CLEAR_LIMITS}\n\n"
+            "DESTRUCTION IRRÉVERSIBLE des données accessibles du seul support indiqué. "
+            "Confirmer ce plan CLEAR ?")
+
+
+class ClearConsentDialog:
+    """Explicit, default-refused modal; close/escape is never agreement."""
+    def __init__(self, parent, title, text, accept_label, refuse_label):
+        self.answer = False
+        self.window = tk.Toplevel(parent)
+        self.window.title(title)
+        self.window.transient(parent)
+        self.window.configure(bg=BG)
+        self.window.protocol("WM_DELETE_WINDOW", self.refuse)
+        self.window.bind("<Escape>", lambda _event: self.refuse())
+        frame = tk.Frame(self.window, bg=BG, padx=20, pady=15)
+        frame.pack(fill="both", expand=True)
+        self.description = tk.Label(frame, text=text, wraplength=620,
+                                    bg=BG, fg=FG, justify="left")
+        self.description.pack(fill="x", pady=(0, 15))
+        actions = tk.Frame(frame, bg=BG)
+        actions.pack(fill="x")
+        self.refuse_button = ttk.Button(actions, text=refuse_label, command=self.refuse)
+        self.refuse_button.pack(side="left")
+        self.accept_button = ttk.Button(actions, text=accept_label, command=self.accept)
+        self.accept_button.pack(side="right")
+        self.window.wait_visibility()
+        self.window.grab_set()
+        self.refuse_button.focus_set()
+
+    def refuse(self):
+        self.answer = False
+        self.window.destroy()
+
+    def accept(self):
+        self.answer = True
+        self.window.destroy()
+
+    def wait(self):
+        self.window.wait_window()
+        return self.answer
+
+
+def ask_clear_offer(parent, disk, blocked):
+    return ClearConsentDialog(
+        parent, "Objectif d’assainissement du SSD", clear_offer_text(disk, blocked),
+        "Modifier l’objectif vers CLEAR", "Conserver le refus",
+    ).wait()
+
+
+def ask_clear_plan(parent, disk, plan):
+    return ClearConsentDialog(
+        parent, "Confirmation du plan CLEAR", clear_plan_text(disk, plan),
+        "Confirmer l’effacement CLEAR", "Annuler",
+    ).wait()
+
 class App:
     def __init__(
         self, root, inventory, output,
@@ -165,7 +242,7 @@ class App:
         self.label(self.body,"Sélection multiple : Ctrl + clic. Les supports bloqués ne sont jamais traités.",10,MUTED).pack(anchor="w")
         line=tk.Frame(self.body,bg=BG); line.pack(fill="x",pady=8)
         self.label(line,"Client").pack(side="left"); self.client=tk.Entry(line,width=19); self.client.pack(side="left",padx=6)
-        self.label(self.body,"Méthode physique selon la technologie du support" if self.physical_mode else "Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
+        self.label(self.body,"SSD SATA : méthode native prioritaire ; CLEAR seulement après refus admissible et accord explicite (pas PURGE)." if self.physical_mode else "Méthode : sélection automatique selon le support (simulation)",11).pack(anchor="w")
         self.label(self.body,"Support Vanwa exclu de l’inventaire • Rapports techniques JSON",11,"#74C69D").pack(anchor="w",pady=4)
         actions=tk.Frame(self.body,bg=BG); actions.pack(fill="x",pady=8)
         self.button(actions,"Actualiser",self.home).pack(side="left")
@@ -544,45 +621,62 @@ class App:
                             detail = physical_metrics["detail"]
 
                         else:
-                            from live_ssd_client import execute
+                            from live_ssd_client import execute_adaptive
                             from native_report import NATIVE_STATES
+                            from native_methods import ATA_CLEAR_METHOD
 
-                            def confirm_native(plan):
-                                nonlocal active_method
-
-                                active_method = plan["method"]
-
+                            def ask_operator(action):
+                                # Worker remains in preparation; no destructive
+                                # command is sent while consent is pending.
+                                if self.batch_control.cancelled() or getattr(self, "root", None) is None:
+                                    return False
                                 answer = []
                                 ready = threading.Event()
 
                                 def ask():
                                     try:
-                                        answer.append(
-                                            messagebox.askyesno(
-                                                "Confirmation native",
-                                                f"{d.model} — {d.serial}\n"
-                                                f"{active_method}\n\n"
-                                                "Effacement irreversible. "
-                                                "Confirmer cette methode ?",
-                                                default=messagebox.NO,
-                                            )
-                                        )
+                                        if not self.batch_control.cancelled():
+                                            answer.append(action() is True)
                                     finally:
                                         ready.set()
 
                                 self.root.after(0, ask)
-
                                 while not ready.wait(.2):
                                     if self.batch_control.cancelled():
                                         return False
+                                return bool(answer and answer[0]) and not self.batch_control.cancelled()
 
-                                return bool(answer and answer[0])
+                            def offer_clear(blocked):
+                                nonlocal active_method
+                                # A deliberate change of objective is distinct
+                                # from the later destructive plan confirmation.
+                                publish(f"{d.model} — natif non démarré ; décision CLEAR attendue")
+                                accepted = ask_operator(lambda: ask_clear_offer(self.root, d, blocked))
+                                if accepted:
+                                    active_method = ATA_CLEAR_METHOD
+                                    publish(f"{d.model} — objectif CLEAR accepté ; nouveau précontrôle")
+                                return accepted
 
-                            native = execute(
-                                d,
-                                confirm_native,
-                                progress,
-                                self.batch_control.cancelled,
+                            def confirm_native(plan):
+                                nonlocal active_method
+                                active_method = plan["method"]
+                                publish(f"{d.model} — {active_method} ; confirmation attendue")
+                                if active_method == ATA_CLEAR_METHOD:
+                                    return ask_operator(lambda: ask_clear_plan(self.root, d, plan))
+                                return ask_operator(lambda: messagebox.askyesno(
+                                    "Confirmation native",
+                                    f"{d.model} — {d.serial}\n"
+                                    f"{plan['path']} · {plan['capacity']:,} octets\n"
+                                    f"{active_method}\n\n"
+                                    "Effacement irréversible selon le périmètre du plan natif. "
+                                    "Aucune attestation PURGE automatique. Confirmer cette méthode ?",
+                                    default=messagebox.NO,
+                                ))
+
+                            native = execute_adaptive(
+                                d, confirm_native, progress,
+                                self.batch_control.cancelled, offer_clear,
+                                allow_clear=not getattr(self, "previous_firmware_uncertain", False),
                             )
 
                             if native is None:
@@ -594,6 +688,11 @@ class App:
                             native_metrics = native.to_dict()
                             result = NATIVE_STATES[native.state]
                             detail = native.detail
+                            if native.method == ATA_CLEAR_METHOD:
+                                from native_report import CLEAR_LIMITS
+                                detail = f"{detail} — CLEAR, périmètre logique adressable uniquement. {CLEAR_LIMITS}"
+                            if result in ("INDÉTERMINÉ", "ANNULATION"):
+                                self.previous_firmware_uncertain = True
                     else:
                         detail = execute_recipe(
                             d, progress,
@@ -639,6 +738,9 @@ class App:
                             "phase": "preflight" if known_not_started else "execution",
                             "journal_id": journals[d.path].name,
                         }
+
+                if getattr(self, "physical_mode", False) and physical_attempt is not None and physical_attempt["status"] == "unconfirmed":
+                    self.previous_firmware_uncertain = True
 
                 end = now()
                 diag.event("engine.result", "ERROR" if result in ("ÉCHEC", "ANNULATION", "BLOQUÉ", "INDÉTERMINÉ") else "INFO",
@@ -927,9 +1029,14 @@ class App:
                             f"{failed} échec(s) technique(s)"
                         )
 
+                    from native_methods import ATA_CLEAR_METHOD
                     for disk, outcome in result.records:
                         if outcome.technical_result not in ("SIMULATION", "SUCCÈS"):
                             lines.append(f"{disk.model} : {outcome.technical_result} — {outcome.technical_detail}")
+                        elif outcome.technical_result == "SUCCÈS" and outcome.method == ATA_CLEAR_METHOD:
+                            lines.append(f"{disk.model} : CLEAR vérifié (capacité logique adressable uniquement ; "
+                                         "les zones non accessibles peuvent subsister, aucune attestation PURGE). "
+                                         "Consulter le journal technique conservé en cas de refus initial.")
 
                     if cancelled:
                         lines.append(

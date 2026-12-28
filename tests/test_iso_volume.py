@@ -41,7 +41,7 @@ class IsoVolumeTests(unittest.TestCase):
 
     def test_iso_filename_preserved(self):
         self.assertIn(
-            "Vanwa-v0.1.0-dev10-amd64.iso",
+            "Vanwa-v0.1.0-dev11-amd64.iso",
             self.build,
         )
 

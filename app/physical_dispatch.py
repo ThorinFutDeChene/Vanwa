@@ -10,6 +10,8 @@ from core import live_environment, fixtures
 from execution_guard import authorize_execution
 from hdd_physical import execute_hdd
 from ata_backend import execute_ata
+from ata_clear import execute_clear
+from native_methods import ATA_CLEAR_METHOD, ATA_CLEAR_VERIFICATION
 from nvme_backend import execute_nvme
 from physical_result import (
     PhysicalResult,
@@ -60,6 +62,24 @@ def execute(
 
     if expected_plan is None:
         raise PermissionError("Confirmed operation required")
+
+    if disk.kind == "SSD" and expected_plan.method == ATA_CLEAR_METHOD:
+        measured = execute_clear(disk, expected_plan, recovery_store=recovery_store,
+                                 progress=progress, cancelled=cancelled)
+        from hdd_measurements import measurements
+        metrics = measurements(measured)
+        if metrics["capacity"] != disk.size:
+            raise ValueError("CLEAR target capacity mismatch")
+        complete = (metrics["state"] == "completed" and
+                    metrics["written"] == metrics["verified"] == disk.size)
+        return validate(PhysicalResult(
+            technology="SSD", method=ATA_CLEAR_METHOD, capacity=disk.size,
+            state=metrics["state"], elapsed=metrics["elapsed"],
+            native_return_code=None, completion_confirmed=complete,
+            verification_method=ATA_CLEAR_VERIFICATION if complete else "",
+            bytes_erased=metrics["written"],bytes_verified=metrics["verified"],
+            detail=metrics["detail"],
+        ))
 
     started = time.monotonic()
 

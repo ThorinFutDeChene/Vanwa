@@ -3,6 +3,7 @@
 import json
 import subprocess
 import threading
+import re
 
 from dataclasses import asdict
 from math import isfinite
@@ -51,7 +52,7 @@ def receive_response(stream):
 
 
 def validate_plan(disk, plan, method):
-    if not isinstance(plan, dict):
+    if not isinstance(plan, dict) or disk.kind not in ("SSD", "NVMe"):
         raise ValueError("Invalid operation plan")
 
     for name in (
@@ -65,15 +66,33 @@ def validate_plan(disk, plan, method):
     if plan.get("capacity") != disk.size:
         raise PermissionError("Worker capacity mismatch")
 
-    from policy import ATA_PRIORITY, NVME_PRIORITY
+    from native_methods import ATA_PRIORITY, NVME_PRIORITY, ATA_CLEAR_METHOD
 
-    methods = (
-        ATA_PRIORITY if disk.kind == "SSD"
-        else NVME_PRIORITY
-    )
-
-    if plan.get("method") not in methods:
-        raise PermissionError("Unexpected native method")
+    if plan.get("method") == ATA_CLEAR_METHOD:
+        # CLEAR is never a native default or a read-only ATA recheck result.
+        # It is accepted only after an explicit requested_method and a fresh
+        # exact proof bound to this plan.
+        if (disk.kind != "SSD" or disk.transport not in ("ata", "sata")
+                or method != ATA_CLEAR_METHOD):
+            raise PermissionError("Unexpected CLEAR downgrade")
+        if set(plan) != {"path", "serial", "major_minor", "capacity", "method",
+                        "logical_sector_size", "identity_evidence"}:
+            raise PermissionError("Incomplete CLEAR plan")
+        sector = plan["logical_sector_size"]
+        evidence = plan["identity_evidence"]
+        if (type(sector) is not int or sector not in (512, 4096)
+                or type(plan["capacity"]) is not int or plan["capacity"] <= 0
+                or plan["capacity"] % sector != 0
+                or not isinstance(evidence, str) or re.fullmatch(r"[a-f0-9]{64}", evidence) is None):
+            raise PermissionError("Invalid CLEAR proof")
+    else:
+        methods = ATA_PRIORITY if disk.kind == "SSD" else NVME_PRIORITY
+        expected_fields = {"path", "serial", "major_minor", "capacity", "method"}
+        if disk.kind == "NVMe":
+            expected_fields |= {"controller", "nsid"}
+        if (plan.get("method") not in methods or set(plan) != expected_fields
+                or type(plan["capacity"]) is not int):
+            raise PermissionError("Unexpected native method or plan")
 
     if method is not None and plan["method"] != method:
         raise PermissionError("Requested method changed")
@@ -138,6 +157,7 @@ def probe_ata(disk):
             raise RuntimeError("Unexpected ATA probe response fields")
         return validate_plan(disk, terminal["plan"], None)
     if (terminal.get("type") == "error" and terminal.get("error") == "SSDPreflightBlocked"
+            and set(terminal) <= {"type", "error", "blocked", "diagnostic"}
             and result.returncode == 1):
         raise SSDPreflightBlocked.from_public(terminal.get("blocked"), disk.kind)
     raise RuntimeError("ATA probe failed or state uncertain")
@@ -155,6 +175,9 @@ def execute(
 
     if disk.kind not in ("SSD", "NVMe"):
         raise PermissionError("SSD target required")
+    from native_methods import ATA_CLEAR_METHOD
+    if requested_method == ATA_CLEAR_METHOD and (disk.kind != "SSD" or disk.transport not in ("ata", "sata")):
+        raise PermissionError("ATA CLEAR requires SATA SSD")
 
     with subprocess.Popen(
         WORKER,
@@ -177,6 +200,8 @@ def execute(
             if event.get("type") == "error" and event.get("error") == "SSDPreflightBlocked":
                 # Only a canonical, technology-matching refusal before plan
                 # validation/confirmation can claim no native start.
+                if not set(event) <= {"type", "error", "blocked", "diagnostic"}:
+                    raise RuntimeError("SSD preparation failed: unexpected refusal fields")
                 try:
                     blocked = SSDPreflightBlocked.from_public(
                         event.get("blocked"), disk.kind
@@ -202,11 +227,16 @@ def execute(
             requested_method,
         )
 
+        if plan["method"] == ATA_CLEAR_METHOD:
+            diagnostic_event("ssd.clear.plan", method=plan["method"], capacity=plan["capacity"],
+                             logical_sector_size=plan["logical_sector_size"],
+                             identity_evidence_sha256=plan["identity_evidence"],
+                             scope="addressable logical bytes", level="CLEAR")
         token = event["confirmation_token"]
 
         if (
             not isinstance(token, str)
-            or len(token) != 64
+            or re.fullmatch(r"[a-f0-9]{64}", token) is None
         ):
             raise RuntimeError("Invalid confirmation token")
 
@@ -223,6 +253,9 @@ def execute(
 
             return None
 
+        if plan["method"] == ATA_CLEAR_METHOD:
+            diagnostic_event("ssd.clear.confirmed", method=plan["method"], capacity=plan["capacity"],
+                             identity_evidence_sha256=plan["identity_evidence"])
         send(proc, {
             "action": "execute",
             "confirmation_token": token,
@@ -298,3 +331,50 @@ def execute(
             )
 
         return result
+
+def execute_adaptive(disk, confirm, progress, cancelled, offer_clear, *, allow_clear=True):
+    """Native-first; a separate, explicitly authorized CLEAR prepare only
+    after a canonical pre-plan native refusal. No fallback after any start,
+    progress, confirmation, ambiguous error, native result, or cancellation.
+
+    The first execute() has already drained the worker and verified the
+    refusal/exit code before SSDPreflightBlocked can be raised.
+    """
+    from native_methods import ATA_CLEAR_METHOD
+    prepared_seen = False
+
+    def native_confirm(plan):
+        nonlocal prepared_seen
+        prepared_seen = True
+        return confirm(plan)
+
+    def native_progress(percent, phase):
+        nonlocal prepared_seen
+        prepared_seen = True
+        progress(percent, phase)
+
+    try:
+        return execute(disk, native_confirm, native_progress, cancelled)
+    except SSDPreflightBlocked as blocked:
+        # Even an erroneous caller/mock can't transform a post-plan refusal
+        # into permission to reissue a destructive operation.
+        if prepared_seen:
+            raise RuntimeError("Native operation state unknown") from blocked
+        if (allow_clear is not True or disk.kind != "SSD"
+                or disk.transport not in ("ata", "sata")
+                or blocked.code not in ("ATA_FROZEN", "ATA_NO_METHOD")
+                or cancelled()):
+            raise
+        diagnostic_event("ssd.adaptive.clear_candidate", "WARNING", blocked=blocked.public(),
+                         method=ATA_CLEAR_METHOD, level="CLEAR", state="not_admitted")
+        accepted = offer_clear(blocked) is True
+        diagnostic_event("ssd.adaptive.clear_objective", "WARNING", accepted=accepted,
+                         method=ATA_CLEAR_METHOD, level="CLEAR")
+        if not accepted:
+            raise
+        if cancelled():
+            return None
+        # The second session is a brand-new privileged prepare. It must
+        # establish CLEAR eligibility and receive a separate plan consent.
+        # Never retry it or select another method on any outcome.
+        return execute(disk, confirm, progress, cancelled, requested_method=ATA_CLEAR_METHOD)

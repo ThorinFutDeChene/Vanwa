@@ -59,4 +59,6 @@ def physical_method_label(disk):
     if disk.kind == "HDD":
         return "Ecrasement integral + lecture de controle"
 
+    if disk.kind == "SSD":
+        return "Natif prioritaire ; CLEAR sur accord si admissible"
     return "Methode native determinee par precontrole"

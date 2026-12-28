@@ -13,6 +13,7 @@ _REASONS = MappingProxyType({
     "ATA_SECURITY_ENABLED": "Sécurité ATA déjà active : effacement natif non démarré.",
     "ATA_COUNT_EXPIRED": "Compteur de sécurité ATA expiré : effacement natif non démarré.",
     "ATA_NO_METHOD": "Aucune méthode ATA compatible : effacement natif non démarré.",
+    "ATA_CLEAR_REFUSED": "Précontrôle CLEAR refusé : effacement logique non démarré. Identité, capacité ou état natif non confirmé (voir diagnostic).",
     "NVME_CAPABILITIES_UNKNOWN": "Capacités NVMe inconnues : effacement natif non démarré.",
     "NVME_NAMESPACE_UNKNOWN": "Espaces de noms NVMe non identifiés : effacement natif non démarré.",
     "NVME_NO_METHOD": "Aucune méthode NVMe compatible : effacement natif non démarré.",

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-dev11 — P08.7 (development candidate)
+
+- Adaptive erasure and verified logical CLEAR fallback candidate.
+- Protocol coverage matrix and conservative native capability evidence.
+- Preserve DEV10 power controls, diagnostics, update safeguards, and historic reports.
+- Physical-device qualification remains separate from automated fixture/CI evidence.
+
 ## 0.1.0-dev10 — P08.6 (candidate)
 
 - Explicit poweroff/reboot buttons on live inventory and ATA recheck dialog; disabled while checking or erasing. Existing post-intervention actions are preserved with restart added.

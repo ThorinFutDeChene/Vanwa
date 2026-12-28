@@ -52,8 +52,8 @@ def verify(embedded, manifest, boot_report, expected_commit=None):
         diff=sorted(name for name in set(actual)|set(expected) if actual.get(name)!=expected.get(name))
         raise ValueError(f'Fichiers applicatifs embarqués différents : {diff}')
     identity=(embedded/'identity.py').read_text(encoding='utf-8')
-    if 'VERSION = "0.1.0-dev10"' not in identity or 'CHECKPOINT = "P08.6"' not in identity:
-        raise ValueError('Identité DEV10 embarquée incorrecte')
+    if 'VERSION = "0.1.0-dev11"' not in identity or 'CHECKPOINT = "P08.7"' not in identity:
+        raise ValueError('Identité DEV11 embarquée incorrecte')
     lines=Path(boot_report).read_text(encoding='utf-8',errors='replace').splitlines()
     entries=[line for line in lines if re.search(r'El Torito boot img\s*:',line)]
     if not any(re.search(r'\bBIOS\b',x) for x in entries) or not any(re.search(r'\b(?:UEFI|EFI)\b',x) for x in entries):

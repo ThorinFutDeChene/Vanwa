@@ -20,6 +20,8 @@ from nvme_backend import prepare_operation as prepare_nvme
 from ata_recovery import ATARecoveryStore
 from physical_dispatch import execute
 from physical_result import validate
+from native_methods import ATA_CLEAR_METHOD
+from ata_clear_preflight import prepare_clear, ATAClearPlan
 
 
 MAX_REQUEST = 16384
@@ -48,6 +50,11 @@ def prepare(disk, requested_method=None):
         raise PermissionError("SSD target required")
 
     authorize_probe(disk)
+
+    if requested_method == ATA_CLEAR_METHOD:
+        if disk.kind != "SSD":
+            raise PermissionError("Logical CLEAR requires a SATA SSD")
+        return prepare_clear(disk)
 
     with inspect_exclusive(disk) as evidence:
         if disk.kind == "SSD":
@@ -100,7 +107,25 @@ def run_session(
     guard.check()
 
     try:
-        plan = planner(disk, request["method"])
+        try:
+            if request["method"] == ATA_CLEAR_METHOD:
+                if disk.kind != "SSD" or probe_only:
+                    raise PermissionError("Explicit SATA CLEAR confirmation required")
+                ATARecoveryStore(guard).assert_clear_safe(disk)
+            plan = planner(disk, request["method"])
+            if plan.method == ATA_CLEAR_METHOD:
+                if request["method"] != ATA_CLEAR_METHOD or not isinstance(plan, ATAClearPlan) or probe_only:
+                    raise PermissionError("Implicit logical CLEAR prohibited")
+            elif request["method"] == ATA_CLEAR_METHOD:
+                raise PermissionError("Requested CLEAR method changed")
+        except Exception as problem:
+            if request["method"] != ATA_CLEAR_METHOD or disk.kind != "SSD":
+                raise
+            # This branch is before any prepared token. A closed code can
+            # explicitly attest NO logical write; native exceptions and
+            # post-confirmation failures retain the historical semantics.
+            wire("ata.clear.preflight.refused", "ERROR", exception=exception_data(problem))
+            raise SSDPreflightBlocked("ATA_CLEAR_REFUSED") from None
     except SSDPreflightBlocked as exc:
         # This is the only point that may describe "not started":
         # no token/plan has been sent and no execution is possible.

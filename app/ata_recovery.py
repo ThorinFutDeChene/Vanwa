@@ -97,6 +97,51 @@ class ATARecoveryStore:
         finally:
             os.close(parent)
 
+    def has_pending(self):
+        """Check storage for unresolved records without reading any secrets.
+
+        Filename includes capacity: a changed HPA could otherwise hide an
+        earlier native attempt. Conservatively hold CLEAR on any pending
+        recovery record until recovery is deliberately reconciled.
+        """
+        self.guard.check()
+        parent = open_directory_chain(Path(self.guard.root).parent)
+        try:
+            if os.fstat(parent).st_dev != self.guard.identity.device:
+                raise PermissionError("Recovery volume changed")
+            try:
+                directory = os.open(".vanwa-ata-recovery", os.O_RDONLY | os.O_DIRECTORY
+                                    | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+            except FileNotFoundError:
+                self.guard.check()
+                return False
+            try:
+                info = os.fstat(directory)
+                from storage_guard import mount_id
+                from document_storage import verify_directory_identity
+                base = Path(self.guard.root).parent
+                if info.st_dev != self.guard.identity.device or mount_id(directory) != mount_id(parent):
+                    raise PermissionError("Recovery volume changed")
+                verify_directory_identity(base / ".vanwa-ata-recovery", directory)
+                verify_directory_identity(base, parent)
+                # No attempt to load or display a record/password. Even an
+                # unexpected entry is a possible incomplete native recovery.
+                with os.scandir(directory) as entries:
+                    pending = next(entries, None) is not None
+                self.guard.check()
+                return pending
+            finally:
+                os.close(directory)
+        finally:
+            os.close(parent)
+
+    def assert_clear_safe(self, disk):
+        """No unresolved native erase may be superseded by logical CLEAR."""
+        if self.has_pending():
+            raise PermissionError("ATA recovery record unresolved")
+        from ata_clear_history import assert_no_native_history
+        assert_no_native_history(self.guard, disk)
+
     def save(self, plan, password):
         if not isinstance(password, str) or not re.fullmatch(
             r"[a-f0-9]{32}", password

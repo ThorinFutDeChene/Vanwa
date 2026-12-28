@@ -30,11 +30,20 @@ class PhysicalResult:
 
     @property
     def successful(self):
-        return (
+        from native_methods import ATA_CLEAR_METHOD, ATA_CLEAR_VERIFICATION
+        basic = (
             self.state == "completed"
             and self.completion_confirmed is True
+            and isinstance(self.verification_method, str)
             and bool(self.verification_method.strip())
         )
+        if self.method == ATA_CLEAR_METHOD:
+            return (basic and self.technology == "SSD" and type(self.capacity) is int
+                    and self.capacity > 0 and self.native_return_code is None
+                    and type(self.bytes_erased) is int and type(self.bytes_verified) is int
+                    and self.bytes_erased == self.bytes_verified == self.capacity
+                    and self.verification_method == ATA_CLEAR_VERIFICATION)
+        return basic
 
     def to_dict(self):
         return asdict(self)
@@ -55,16 +64,16 @@ def validate(result):
         if not isinstance(value, str):
             raise ValueError("Invalid result text")
 
+    from native_methods import ATA_PRIORITY, NVME_PRIORITY, ATA_CLEAR_METHOD
+    clear = result.method == ATA_CLEAR_METHOD
+    if clear and result.technology != "SSD":
+        raise ValueError("CLEAR SSD technology mismatch")
     if result.technology in ("SSD", "NVMe"):
-        from native_methods import ATA_PRIORITY, NVME_PRIORITY
-
-        methods = (
-            ATA_PRIORITY if result.technology == "SSD"
-            else NVME_PRIORITY
-        )
-
+        methods = ATA_PRIORITY + (ATA_CLEAR_METHOD,) if result.technology == "SSD" else NVME_PRIORITY
         if result.method not in methods:
-            raise ValueError("Invalid native method")
+            raise ValueError("Invalid SSD method")
+    if clear and result.native_return_code is not None:
+        raise ValueError("CLEAR has no native command return code")
 
     if result.state not in TERMINAL_STATES:
         raise ValueError("Non-terminal result")
@@ -100,11 +109,14 @@ def validate(result):
     ):
         raise ValueError("Verification exceeds erasure")
 
+    if clear and (type(result.bytes_erased) is not int or type(result.bytes_verified) is not int):
+        raise ValueError("CLEAR requires exact measured byte counts")
+
     if result.state == "completed":
         if not result.successful or not result.method.strip():
             raise ValueError("Unconfirmed physical completion")
 
-        if result.technology in ("SSD", "NVMe"):
+        if result.technology in ("SSD", "NVMe") and not clear:
             if result.native_return_code != 0:
                 raise ValueError("Native command not successful")
 

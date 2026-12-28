@@ -30,6 +30,7 @@ def write_native(root,ver='0.1.0-dev4',sha='a'*64,size=512):
 class DiscoveryTests(unittest.TestCase):
     def test_numeric(self):
         self.assertGreater(u.version_key('0.1.0-dev10'),u.version_key('0.1.0-dev9'))
+        self.assertGreater(u.version_key('0.1.0-dev11'),u.version_key('0.1.0-dev10'))
         self.assertGreater(u.version_key('0.1.0'),u.version_key('0.1.0-dev99'))
         for malformed in ('latest','0.1.0-dev0','../../dev4','0.01.0','0.1.0-dev-2'):
             with self.assertRaises(ValueError):u.version_key(malformed)

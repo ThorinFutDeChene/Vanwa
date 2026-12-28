@@ -4,7 +4,7 @@ trap 'rc=$?; printf "VANWA_BUILD_INSIDE_FAILURE line=%s rc=%s command=%s\n" "$LI
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
-ISO=Vanwa-v0.1.0-dev10-amd64.iso
+ISO=Vanwa-v0.1.0-dev11-amd64.iso
 [[ "${VANWA_ISO_NAME:?Identité ISO absente}" == "$ISO" ]]
 : "${VANWA_BUILD_COMMIT:?Commit de compilation absent}"
 
@@ -245,6 +245,8 @@ done
 
 python3 -c 'import tkinter, PIL.ImageTk, reportlab, qrcode'
 
+# Record the exact tool versions from the live filesystem, not the host.
+dpkg-query -W -f='VANWA_TOOL_PACKAGE=${binary:Package}\t${Version}\n' hdparm nvme-cli smartmontools util-linux nwipe
 echo "VANWA_CRITICAL_DEPENDENCIES_OK=1"
 EOF
 

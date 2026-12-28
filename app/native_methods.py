@@ -15,3 +15,7 @@ NVME_PRIORITY = (
     "NVMe Format User Data Erase",
     "NVMe Format Crypto Erase",
 )
+
+# Explicit, separately confirmed logical fallback. Not a native ATA priority.
+ATA_CLEAR_METHOD = "ATA SSD logical overwrite and full readback (CLEAR)"
+ATA_CLEAR_VERIFICATION = "Full logical addressable readback after sync"

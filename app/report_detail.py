@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from report_schema import validate_report
+from native_report import clear_report_rows
 
 
 BG = "#171B22"
@@ -27,6 +28,11 @@ def document_disclaimer(doc):
         return DISCLAIMER
     if not doc["physical_verified"]:
         return "RAPPORT D’INTERVENTION NON CERTIFIÉ — EFFACEMENT PHYSIQUE NON ATTESTÉ"
+    from native_methods import ATA_CLEAR_METHOD
+    if doc.get("native_ssd_metrics", {}).get("method") == ATA_CLEAR_METHOD:
+        return "RAPPORT PHYSIQUE VÉRIFIÉ — CLEAR, capacité adressable uniquement ; aucune attestation PURGE."
+    if any(s.get("native_ssd_metrics", {}).get("method") == ATA_CLEAR_METHOD for s in doc.get("supports", ())):
+        return "RAPPORT PHYSIQUE — contient CLEAR ; aucune attestation PURGE globale."
     return "RAPPORT PHYSIQUE — capacité adressable uniquement"
 
 
@@ -192,6 +198,10 @@ def build_sections(report):
             rows.append((label, status if value is None else f"{value} — {status}"))
         # Keep the existing section structure for legacy consumers.
         sections[-1] = (sections[-1][0], sections[-1][1] + tuple(rows))
+
+    clear_rows = clear_report_rows(report.get("native_ssd_metrics"))
+    if clear_rows:
+        sections.append(("Assainissement logique CLEAR — preuves et limites", clear_rows))
 
     return tuple(
         (
