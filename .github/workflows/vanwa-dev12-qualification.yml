@@ -1,7 +1,7 @@
 name: Vanwa DEV12 qualification and release
+# REV2 user scope: qualification/publication on hold until transfer
+# progress for both components is integrated. Re-enable push only then.
 on:
-  push:
-    branches: ['release/vanwa-0.1.0-dev12-p08.5bis']
   workflow_dispatch:
 permissions:
   contents: read
@@ -181,7 +181,7 @@ jobs:
           compression-level: 0
   publish:
     needs: [tests, manager, bundle, helper]
-    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
+    if: ${{ false }} # REV2 publication deliberately withheld
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
