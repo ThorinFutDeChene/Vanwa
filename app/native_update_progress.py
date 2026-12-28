@@ -291,6 +291,31 @@ def export_journal(journal, directory):
         raise
 
 
+def privileged_journal_path(journal, model):
+    """Only the fixed ACL-readable evidence of this exact graphical attempt."""
+    if os.name!='posix' or not hasattr(os,'getuid'):
+        return None
+    if not model or model.event.get('interaction')!='graphical':
+        return None
+    try:
+        ident=uuid.UUID(Path(journal).parent.name).hex
+        backup=Path('/var/lib/vanwa-native-update')/str(os.getuid())/ident
+        if model.event.get('backup_path')!=str(backup):
+            return None
+        path=backup/'events.jsonl'
+        for parent in path.parents:
+            info=parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+                return None
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022
+                or info.st_size>MAX_JOURNAL):
+            return None
+        with _regular_reader(path):pass
+        return path
+    except (OSError,ValueError,TypeError):
+        return None
+
 def result_summary(model):
     event = model.event
     state = model.terminal or UNKNOWN
@@ -301,6 +326,28 @@ def result_summary(model):
               f"Écriture commencée : {'oui' if written is True else 'non' if written is False else 'inconnu'}",
               f"Durée : {_format_duration(event.get('elapsed'))}",
               f"Sauvegarde : {event.get('backup_path') or 'non confirmée'}"]
+    if event.get('interaction')=='graphical':
+        detail.append(f"Attente utilisateur/système : {_format_duration(event.get('user_wait_seconds'))}")
+        if event.get('helper_cause'):
+            cause=str(event['helper_cause'])[:80]
+            explanation={
+                'volume_busy':'Volume occupé : fermer les applications qui utilisent la clé ; aucun démontage forcé.',
+                'update_busy':'Une autre mise à jour utilise ce support.',
+                'space_insufficient':'Espace de sauvegarde externe insuffisant.',
+                'remount_failed':'Remontage normal impossible ; conserver les preuves.',
+                'device_changed':'Identité du support modifiée ; opération refusée.',
+                'device_identity':'Identité du support non conforme à la confirmation.',
+                'readback_mismatch':'La relecture diffère de l’image attendue.',
+                'journal_unavailable':'Journal privilégié durable indisponible.',
+                'AUTH_CANCELLED':'Authentification système annulée.',
+                'AUTH_UNAVAILABLE_OR_DENIED':'Authentification système refusée ou agent graphique indisponible.',
+                'AUTH_TIMEOUT':'Délai d’authentification système expiré.',
+            }.get(cause)
+            detail.append(f"Cause assistant privilégié : {cause}"+(f" — {explanation}" if explanation else ""))
+        if type(event.get('helper_exit_code')) is int:
+            detail.append(f"Code assistant privilégié : {event['helper_exit_code']}")
+        if event.get('backup_path'):
+            detail.append(f"Journal privilégié possible : {event['backup_path']}/events.jsonl")
     if state == 'SUCCÈS':
         detail.append('Relecture et comparaison des données vérifiées ; finalisation terminée.')
     else:

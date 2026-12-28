@@ -1,16 +1,16 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version Manager: 0.1.0-dev11 (development candidate)
-Version ISO Eraser candidate: 0.1.0-dev11 (base publiée DEV10)
-Checkpoint: P08.7
+Version Manager: 0.1.0-dev12 (development candidate)
+Version ISO Eraser publiée conservée : 0.1.0-dev11 (P08.7)
+Checkpoint Manager: P08.5bis
 
-P08.7 focuses on actual erasure engine orchestration, not cosmetic changes.
-DEV10 is the last verified public development release. Physical field tests
-of this new candidate remain distinct from software qualification.
-See the P08.7 release notes and protocol-coverage matrix for supported
-methods and remaining limits. The GUI-only ISO update assistant is a distinct
-subsequent lot, after the adaptive erasure engine. No STABLE publication.
+DEV11 public, qualification GitHub 52394728716 ; moteur CLEAR et matrice
+protocoles préservés. P08.5bis est un lot Manager et assistant Linux seul.
+Aucune nouvelle ISO ni STABLE. Pour le parcours graphique, un helper
+installé par un administrateur dans un emplacement protégé est requis ;
+aucune élévation de script utilisateur ou de code de la clé.
+La recette matérielle reste séparée.
 
 ## Architecture
 

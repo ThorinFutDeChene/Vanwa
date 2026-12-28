@@ -66,8 +66,8 @@ class VanwaIdentityTests(unittest.TestCase):
         self.assertEqual(ERASER_NAME, "Vanwa Eraser")
         self.assertEqual(MANAGER_NAME, "Vanwa Manager")
         self.assertEqual(PUBLISHER, "Thorinux Systems")
-        self.assertEqual(VERSION, "0.1.0-dev11")
-        self.assertEqual(CHECKPOINT, "P08.7")
+        self.assertEqual(VERSION, "0.1.0-dev12")
+        self.assertEqual(CHECKPOINT, "P08.5bis")
 
     def test_new_identifier(self):
         self.assertRegex(

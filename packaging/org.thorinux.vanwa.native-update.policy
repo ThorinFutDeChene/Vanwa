@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Thorinux Systems</vendor>
+  <vendor_url>https://github.com/ThorinFutDeChene/Vanwa</vendor_url>
+  <action id="org.thorinux.vanwa.native-update">
+    <description>Update the confirmed Vanwa USB boot area</description>
+    <description xml:lang="fr">Mettre à jour la zone d’amorçage de la clé Vanwa confirmée</description>
+    <message>Administrator authentication is required to update Vanwa Eraser on the confirmed USB device.</message>
+    <message xml:lang="fr">Une authentification administrateur est nécessaire pour mettre à jour Vanwa Eraser sur la clé USB confirmée.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/vanwa-native-update-helper</annotate>
+  </action>
+</policyconfig>

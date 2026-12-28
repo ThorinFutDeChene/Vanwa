@@ -11,7 +11,7 @@ from identity import VERSION
 from update_service import MARKER, _regular, check_updates, download_asset, iso_state
 from portable_update import activate, install_root_launcher
 from export_destination import downloads_directory
-from native_update_progress import latest_update, recover_result, result_summary, export_journal
+from native_update_progress import latest_update, recover_result, result_summary, export_journal, privileged_journal_path
 
 def native_command(helper, root, iso):
     """The pasted block stops at the first failure and never runs from USB."""
@@ -106,13 +106,27 @@ class UpdatePanel:
             self.window.after(150,self._poll);return
         self.busy=False
         if error is not None:
-            self.state.set('Mises à jour : indisponibles ou refusées ; consultation toujours disponible.')
+            self.state.set('Assistant graphique indisponible ; parcours terminal séparé, sur choix explicite. Manager ouvert.' if kind=='graphical' else 'Mises à jour : indisponibles ou refusées ; consultation toujours disponible.')
             if kind!='check':
                 messagebox.showerror('Mises à jour',error,parent=self.dialog or self.window)
         elif kind=='check':
             self.current,self.available=result
             self.state.set(f'Mises à jour : {len(self.available)} disponible(s)' if self.available
                            else 'Mises à jour : aucune version qualifiée détectée')
+        elif kind=='graphical':
+            handoff=result
+            try:
+                handoff.release()
+            except Exception as exc:
+                handoff.abort()
+                self.state.set('Transfert non confirmé ; le Manager reste ouvert.')
+                messagebox.showerror('Mise à jour graphique',str(exc),parent=self.dialog or self.window)
+            else:
+                # The child has acknowledged its private host modules and
+                # native Tk window. GO cannot authorize a physical write;
+                # it only permits the assistant to continue after we exit.
+                self.window.destroy()
+                return
         elif kind=='launcher':
             self.state.set('Lanceur Python prêt : ouvrir Vanwa-Manager.py à la racine de la clé.')
             messagebox.showinfo('Lanceur Python', f'Lanceur disponible : {result}\nOuvrir avec Python. Sous Windows sans Python, conserver le lanceur Windows de secours.',parent=self.dialog or self.window)
@@ -122,9 +136,22 @@ class UpdatePanel:
                 self.state.set('Manager préparé : fermer et relancer Vanwa Manager.')
                 messagebox.showinfo('Mise à jour Manager','Nouvelle version préparée. Ferme puis relance Vanwa Manager. La version précédente et les rapports restent sur la clé.',parent=self.dialog or self.window)
             else:
-                self.state.set('ISO vérifiée téléchargée ; installation native à effectuer séparément.')
+                self.state.set('ISO vérifiée téléchargée ; installation native à confirmer.')
                 self.iso_prepared=path
-                self.native_instructions(path)
+                if os.name=='nt':
+                    self.native_instructions(path)
+                else:
+                    self.start_native_graphical(path)
+        if self.dialog is not None and self.dialog.winfo_exists():
+            self._draw()
+    def start_native_graphical(self,path):
+        if self.busy or os.name=='nt':
+            return
+        from native_graphical_update import start_handoff
+        path=Path(path)
+        self.state.set('Préparation de l’assistant graphique sur le PC hôte…')
+        self._background('graphical',lambda:start_handoff(
+            self.root,Path(__file__).resolve().parent,path.with_suffix('.ticket.json').name))
         if self.dialog is not None and self.dialog.winfo_exists():
             self._draw()
     def native_instructions(self,path):
@@ -132,7 +159,7 @@ class UpdatePanel:
             messagebox.showinfo('Mise à jour ISO','ISO téléchargée et vérifiée. Brancher la clé sur un PC Linux pour appliquer la mise à jour native protégée. Ne pas reformater.',parent=self.dialog or self.window)
             return
         dialog=tk.Toplevel(self.window);dialog.title('Installer la nouvelle ISO native depuis Linux')
-        ttk.Label(dialog,text='Option recommandée : enregistrer le script sur ce PC. Ferme Vanwa Manager avant de le lancer. La fenêtre de suivi apparaît sur le PC hôte si elle est disponible. La confirmation et sudo restent dans le terminal. La partition de données est sauvegardée avant écriture.',wraplength=550,padding=10).pack()
+        ttk.Label(dialog,text='Parcours terminal de secours, sélectionné explicitement. Enregistre le script sur ce PC, puis ferme Vanwa Manager avant de le lancer. La confirmation et sudo restent dans le terminal. Aucun basculement automatique.',wraplength=550,padding=10).pack()
         helper=Path(__file__).resolve().parent/'native_iso_apply.py'
         command=native_command(helper,self.root,path)
         text=tk.Text(dialog,width=75,height=8,wrap='word');text.insert('1.0',command);text.configure(state='disabled');text.pack(padx=10,pady=10)
@@ -174,11 +201,15 @@ class UpdatePanel:
                 text=f'{c.version} — {c.size/1024**2:.1f} Mio'
                 ttk.Label(frame,text=text).pack(anchor='w')
                 if component=='iso' and done and self.iso_prepared is not None:
-                    ttk.Button(frame,text='Instructions pour installer l’ISO',
+                    if os.name!='nt':
+                        ttk.Button(frame,text='Mettre à jour Vanwa Eraser (graphique)',
+                            state='disabled' if self.busy else 'normal',
+                            command=lambda:self.start_native_graphical(self.iso_prepared)).pack(anchor='w',pady=(0,4))
+                    ttk.Button(frame,text='Parcours terminal de secours' if os.name!='nt' else 'Instructions Linux',
                         state='disabled' if self.busy else 'normal',
                         command=lambda:self.native_instructions(self.iso_prepared)).pack(anchor='w',pady=(0,8))
                 else:
-                    ttk.Button(frame,text='Préparer' if component=='manager' else 'Télécharger ISO',
+                    ttk.Button(frame,text='Préparer' if component=='manager' else 'Mettre à jour Vanwa Eraser' if os.name!='nt' else 'Télécharger ISO',
                         state='disabled' if self.busy or done else 'normal',
                         command=lambda item=component:self.prepare(item)).pack(anchor='w',pady=(0,8))
             else:
@@ -197,6 +228,8 @@ class UpdatePanel:
         ttk.Label(frame,textvariable=status,wraplength=620).pack(fill='x',pady=8)
         export_button=ttk.Button(frame,text='Exporter le journal de mise à jour',state='disabled')
         export_button.pack(anchor='e',pady=4)
+        root_export_button=ttk.Button(frame,text='Exporter le journal privilégié',state='disabled')
+        root_export_button.pack(anchor='e',pady=4)
         ttk.Button(frame,text='Fermer',command=window.destroy).pack(anchor='e',pady=4)
         def background(action, finish):
             results=Queue(maxsize=1)
@@ -212,17 +245,27 @@ class UpdatePanel:
             window.after(100,poll)
         def read():
             journal=latest_update()
-            return (journal,recover_result(journal)) if journal is not None else (None,None)
+            if journal is None:return (None,None,None,False)
+            reader=recover_result(journal)
+            privileged=privileged_journal_path(journal,reader.model)
+            independent=False
+            if privileged and reader.model.terminal!='SUCCÈS':
+                from native_graphical_update import recovered_privileged_success
+                independent=recovered_privileged_success(journal,reader.model)
+            return journal,reader,privileged,independent
         def ready(value,error):
             if error is not None:
                 status.set(f'Preuves locales indisponibles : {error}')
                 return
-            journal,reader=value
+            journal,reader,privileged,independent=value
             if journal is None:
                 status.set('Aucun journal local de mise à jour ISO trouvé sur ce PC. Une ancienne mise à jour sans journal ne peut pas être déclarée réussie.')
                 return
-            status.set(result_summary(reader.model)+f'\nJournal : {journal}')
-            def export():
+            summary=result_summary(reader.model)+f'\nJournal : {journal}'
+            if independent:
+                summary+='\nPreuve indépendante privilégiée : migration vérifiée. Le résultat local reste non confirmé.'
+            status.set(summary)
+            def export(source=journal,button=export_button):
                 try:
                     folder=filedialog.askdirectory(parent=window,initialdir=str(downloads_directory()),mustexist=True)
                     if not folder:return
@@ -233,15 +276,17 @@ class UpdatePanel:
                 except (OSError,ValueError) as exc:
                     messagebox.showerror('Mise à jour ISO',str(exc),parent=window)
                     return
-                export_button.configure(state='disabled')
+                button.configure(state='disabled')
                 def exported(result,error):
-                    export_button.configure(state='normal')
+                    button.configure(state='normal')
                     if error is not None:
                         messagebox.showerror('Mise à jour ISO',f'Export impossible : {error}',parent=window)
                     else:
                         messagebox.showinfo('Mise à jour ISO',f'Journal local exporté : {result}',parent=window)
-                background(lambda:export_journal(journal,dest),exported)
+                background(lambda:export_journal(source,dest),exported)
             export_button.configure(state='normal',command=export)
+            if privileged:
+                root_export_button.configure(state='normal',command=lambda:export(privileged,root_export_button))
         background(read,ready)
     def create_launcher(self):
         if self.busy:
@@ -257,7 +302,9 @@ class UpdatePanel:
         if self.busy or component not in self.available:
             return
         c=self.available[component]
-        if not messagebox.askyesno('Mise à jour Vanwa',f'Préparer {c.version} ({c.size/1024**2:.1f} Mio) sur cette clé ? Les journaux, certificats et paramètres restent inchangés.',parent=self.dialog or self.window,default='no'):
+        # Clicking ISO update authorizes only the download; the assistant
+        # presents the exact USB + image and separate physical consent later.
+        if component=='manager' and not messagebox.askyesno('Mise à jour Vanwa',f'Préparer {c.version} ({c.size/1024**2:.1f} Mio) sur cette clé ? Les journaux, certificats et paramètres restent inchangés.',parent=self.dialog or self.window,default='no'):
             return
         self.state.set('Téléchargement et vérification en cours…')
         def work():

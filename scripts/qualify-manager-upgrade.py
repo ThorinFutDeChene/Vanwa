@@ -25,8 +25,8 @@ def qualify(legacy_source, previous_version, archive):
     import identity
     import portable_update as update
     import update_service as service
-    assert identity.VERSION == previous_version in ('0.1.0-dev7', '0.1.0-dev8', '0.1.0-dev9', '0.1.0-dev10')
-    version = '0.1.0-dev11'
+    assert identity.VERSION == previous_version in ('0.1.0-dev7', '0.1.0-dev8', '0.1.0-dev9', '0.1.0-dev10', '0.1.0-dev11')
+    version = '0.1.0-dev12'
     assert archive.name == service.asset_name(version, 'manager')
     digest = service.file_digest(archive)
     url = f'https://github.com/{service.REPO}/releases/download/v{version}/{archive.name}'

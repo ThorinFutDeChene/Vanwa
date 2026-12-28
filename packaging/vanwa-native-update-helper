@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -I
+"""Fixed entry point installed by the administrator, not the USB Manager."""
+import os
+import stat
+import sys
+from pathlib import Path
+
+LIB = Path("/usr/lib/vanwa-native-update-helper")
+MODULES = ("native_update_helper.py", "native_iso_apply.py", "native_update_journal.py")
+
+def protected(path, directory):
+    s = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
+        raise PermissionError("Vanwa privileged helper installation is not trusted")
+
+def main():
+    if len(sys.argv) != 1 or os.geteuid() != 0:
+        raise PermissionError("Authorized system invocation required")
+    # Explicitly verify the installed executable as well as every imported
+    # local module and the complete fixed ancestor chain before import.
+    launcher = Path("/usr/libexec/vanwa-native-update-helper")
+    for folder in reversed(LIB.parents):
+        protected(folder, True)
+    protected(LIB, True)
+    for folder in reversed(launcher.parents):
+        protected(folder, True)
+    protected(launcher, False)
+    for name in MODULES:
+        protected(LIB / name, False)
+    # Reject unexpected local imports and writable/symlinked bytecode.
+    if {p.name for p in LIB.iterdir()} != set(MODULES):
+        raise PermissionError("Unexpected privileged helper payload")
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(LIB))
+    from native_update_helper import main as run
+    return run()
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, PermissionError):
+        print("Vanwa helper: trusted installation or authorization unavailable", file=sys.stderr)
+        raise SystemExit(1)

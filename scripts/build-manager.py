@@ -13,7 +13,7 @@ MODULES = (
     'document_storage', 'report_schema', 'recap_schema', 'core', 'identity',
     'boot_protection', 'hdd_measurements', 'history_view', 'report_search',
     'recap_search',
-    'native_report', 'physical_result', 'native_methods', 'diagnostic_view', 'computer_identity', 'host_identity', 'export_destination', 'update_service', 'portable_update', 'portable_launcher', 'update_view', 'native_update_ticket', 'native_iso_apply', 'native_update_progress', 'native_update_journal',
+    'native_report', 'physical_result', 'native_methods', 'diagnostic_view', 'computer_identity', 'host_identity', 'export_destination', 'update_service', 'portable_update', 'portable_launcher', 'update_view', 'native_update_ticket', 'native_iso_apply', 'native_update_progress', 'native_update_journal', 'native_graphical_update',
 )
 
 

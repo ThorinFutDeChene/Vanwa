@@ -1,0 +1,205 @@
+name: Vanwa DEV12 qualification and release
+on:
+  push:
+    branches: ['release/vanwa-0.1.0-dev12-p08.5bis']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vanwa-dev12-release
+  cancel-in-progress: false
+jobs:
+  tests:
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-test.txt
+      - name: Non-destructive complete suite
+        run: |
+          set -o pipefail
+          for script in scripts/*.sh; do bash -n "$script"; done
+          PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/qualification.log"
+          python - <<'PYCODE'
+          import os, pathlib, re
+          text = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'qualification.log').read_text()
+          m = re.search(r'^Ran (\d+) tests ', text, re.M)
+          assert m and int(m[1]) == 1758, 'Complete suite including P08.5bis tests required'
+          PYCODE
+  manager:
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Portable Manager focused tests
+        run: |
+          python -m unittest discover -s tests -p test_p08_manager.py -v
+          python -m unittest discover -s tests -p 'test_native_update_p085*.py' -v
+      - name: Real Linux Tk clipboard and ATA probe dialogs
+        if: runner.os == 'Linux'
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth python3-tk
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_3_iso_command.py -v 2>&1 | tee "$RUNNER_TEMP/iso-command.log"
+          grep -E '^test_real_dialog_copy_and_saved_script .* \.\.\. ok$' "$RUNNER_TEMP/iso-command.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_4_ata_recheck.py -v 2>&1 | tee "$RUNNER_TEMP/ata-recheck.log"
+          grep -E '^test_real_dialog_limits_and_does_not_execute .* \.\.\. ok$' "$RUNNER_TEMP/ata-recheck.log"
+          grep -E '^test_real_dialog_cancel_waits_for_probe .* \.\.\. ok$' "$RUNNER_TEMP/ata-recheck.log"
+          xvfb-run -a python -m unittest discover -s tests -p 'test_native_update_p085*.py' -v 2>&1 | tee "$RUNNER_TEMP/p085-tk.log"
+          grep -E '^test_real_progress_window .* \.\.\. ok$' "$RUNNER_TEMP/p085-tk.log"
+          grep -E '^test_real_progress_failure_and_parent_gone .* \.\.\. ok$' "$RUNNER_TEMP/p085-tk.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_6_power_controls.py -v 2>&1 | tee "$RUNNER_TEMP/p086-power.log"
+          grep -E '^test_real_power_inventory_and_ata_dialog .* \.\.\. ok$' "$RUNNER_TEMP/p086-power.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_7_adaptive_ui.py -v 2>&1 | tee "$RUNNER_TEMP/p087-clear.log"
+          grep -E '^test_real_clear_confirmation_refusal_and_acceptance .* \.\.\. ok$' "$RUNNER_TEMP/p087-clear.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p085bis_graphical.py -v 2>&1 | tee "$RUNNER_TEMP/p085bis-graphical.log"
+          grep -E '^test_real_graphical_iso_confirmation_auth_progress .* \.\.\. ok$' "$RUNNER_TEMP/p085bis-graphical.log"
+          grep -E '^test_real_graphical_manager_handoff_success_and_failure .* \.\.\. ok$' "$RUNNER_TEMP/p085bis-graphical.log"
+      - if: runner.os == 'Linux'
+        run: python scripts/build-manager.py
+      - if: runner.os == 'Windows'
+        run: python scripts/build-manager.py --windows
+      - name: Qualify relocated Manager
+        run: python scripts/qualify-manager.py dist/Vanwa-Portable --expected-version 0.1.0-dev12
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: combined-manager-payload
+          path: dist/Vanwa-Portable/
+          if-no-files-found: error
+          retention-days: 7
+  bundle:
+    needs: manager
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: combined-manager-payload
+          path: ${{ runner.temp }}/manager-payload
+      - name: Verify identical combined payload, package and relaunch
+        run: |
+          set -Eeuo pipefail
+          P="$RUNNER_TEMP/manager-payload"
+          python scripts/qualify-manager.py "$P" --expected-version 0.1.0-dev12
+          mkdir "$RUNNER_TEMP/manager-asset"
+          Z="$RUNNER_TEMP/manager-asset/Vanwa-Manager-0.1.0-dev12-portable.zip"
+          python scripts/package-dev-manager.py "$P" "$Z"
+          python -m zipfile -e "$Z" "$RUNNER_TEMP/exact-zip-extracted"
+          python scripts/qualify-manager.py "$RUNNER_TEMP/exact-zip-extracted" --expected-version 0.1.0-dev12
+          for entry in '0.1.0-dev7:fac0f49874a653fc2c7b93282dd4f56a4fa4c20a' '0.1.0-dev8:880cd8ef0b64266fba6681f8245fa2c83990b159' '0.1.0-dev9:ef89590a39cb6ccb97d1f37556551a9e7d60dc6c' '0.1.0-dev10:47f7c5889e52732172f2e95a213d5c554529c30f' '0.1.0-dev11:dba02c4955e1bb4c3d3438a3ae009b4f02fc7dca'; do
+            version=${entry%%:*}
+            commit=${entry#*:}
+            legacy="$RUNNER_TEMP/legacy-$version"
+            mkdir "$legacy"
+            git archive "$commit" app packaging | tar -xf - -C "$legacy"
+            python scripts/qualify-manager-upgrade.py "$legacy" "$version" "$Z"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-manager-zip
+          path: ${{ runner.temp }}/manager-asset/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  helper:
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and verify trusted helper package without host installation
+        run: |
+          set -Eeuo pipefail
+          mkdir "$RUNNER_TEMP/helper-asset"
+          D="$RUNNER_TEMP/helper-asset/vanwa-native-update-helper_0.1.0~dev12_all.deb"
+          python3 scripts/build-native-update-helper.py "$D"
+          python3 scripts/build-native-update-helper.py "$D" --verify-only
+          dpkg-deb -I "$D"
+      - name: Install exact helper in disposable Ubuntu containers (no host devices)
+        run: |
+          set -Eeuo pipefail
+          D="$RUNNER_TEMP/helper-asset/vanwa-native-update-helper_0.1.0~dev12_all.deb"
+          for release in 24.04 26.04; do
+            docker run --rm -i --mount "type=bind,source=$D,target=/tmp/vanwa-helper.deb,readonly" "ubuntu:$release" bash -s <<'LAB'
+          set -Eeuo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends /tmp/vanwa-helper.deb
+          test "$(dpkg-query -W -f='${Status} ${Version}' vanwa-native-update-helper)" = 'install ok installed 0.1.0~dev12'
+          for path in /usr/bin/python3 /usr/bin/lsblk /usr/bin/udisksctl /usr/bin/udevadm /usr/bin/tar /usr/bin/setfacl /usr/bin/pkexec; do
+            test -x "$path"
+          done
+          test "$(stat -c '%u:%a' /usr/libexec/vanwa-native-update-helper)" = 0:755
+          test "$(stat -c '%u:%a' /usr/lib/vanwa-native-update-helper/native_update_helper.py)" = 0:644
+          test ! -e /var/lib/vanwa-native-update
+          /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0,"/usr/lib/vanwa-native-update-helper"); import native_update_helper as h; assert callable(h.main)'
+          if env -u PKEXEC_UID /usr/libexec/vanwa-native-update-helper; then exit 1; fi
+          if runuser -u nobody -- /usr/libexec/vanwa-native-update-helper; then exit 1; fi
+          test ! -e /var/lib/vanwa-native-update
+          echo VANWA_HELPER_SYSTEM_INSTALL_REFUSAL_OK=1
+          LAB
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-helper-deb
+          path: ${{ runner.temp }}/helper-asset/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  publish:
+    needs: [tests, manager, bundle, helper]
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-manager-zip
+          path: ${{ runner.temp }}/release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-helper-deb
+          path: ${{ runner.temp }}/release-assets
+      - name: Publish only verified Manager DEV12 prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-dev12-ci.sh "$RUNNER_TEMP/release-assets"

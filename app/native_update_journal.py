@@ -121,19 +121,46 @@ class Journal:
             raise JournalUnavailable('Dossier privé de journal requis')
         if root is not None and Path(root).is_mount() and base.stat().st_dev==Path(root).stat().st_dev:
             raise JournalUnavailable('Journal sur le PC hôte requis')
-        self.update_id=str(uuid.uuid4()); self.folder=base/self.update_id
-        self.folder.mkdir(mode=0o700); self.path=self.folder/'events.jsonl'
-        self._file=self.path.open('x',encoding='utf-8'); os.chmod(self.path,0o600)
-        self._lock=threading.RLock();self._stop=threading.Event()
-        self.start=time.monotonic();self.phase_started=self.start;self.phase=0;self.completed=0
-        self.context={'write_started':False,'backup_verified':False,'readback_verified':False,'data_verified':False}
-        self.loss=False;self.count=0;self.last_progress=0.;self.current_metric=None;self.terminal=terminal
-        self.interval=interval
-        self.emit('start',durable=True)
-        sync_directory(self.folder);sync_directory(base)
-        self._thread=threading.Thread(target=self._heartbeat,name='vanwa-iso-observer',daemon=True)
-        self._thread.start()
-        self.say(f'Journal de mise à jour : {self.path}')
+        # Actual host updates through either GUI or terminal share this
+        # per-user lock. Independent journal-only fixtures remain possible.
+        self._update_lock_fd = None
+        if root is not None:
+            import fcntl
+            import stat
+            fd = os.open(base/'.update.lock', os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC, 0o600)
+            try:
+                opened=os.fstat(fd)
+                if (not stat.S_ISREG(opened.st_mode) or opened.st_uid!=os.getuid()
+                        or opened.st_mode & 0o077):
+                    raise JournalUnavailable('Verrou privé de mise à jour requis')
+                fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+                self._update_lock_fd=fd
+            except (OSError,ValueError) as exc:
+                os.close(fd)
+                raise JournalUnavailable('Une autre mise à jour Vanwa est en cours sur ce compte') from exc
+        try:
+            self.update_id=str(uuid.uuid4()); self.folder=base/self.update_id
+            self.folder.mkdir(mode=0o700); self.path=self.folder/'events.jsonl'
+            self._file=self.path.open('x',encoding='utf-8'); os.chmod(self.path,0o600)
+            self._lock=threading.RLock();self._stop=threading.Event()
+            self.start=time.monotonic();self.phase_started=self.start;self.phase=0;self.completed=0
+            self.context={'write_started':False,'backup_verified':False,'readback_verified':False,'data_verified':False}
+            self.loss=False;self.count=0;self.last_progress=0.;self.current_metric=None;self.terminal=terminal
+            self.interval=interval
+            self.emit('start',durable=True)
+            sync_directory(self.folder);sync_directory(base)
+            self._thread=threading.Thread(target=self._heartbeat,name='vanwa-iso-observer',daemon=True)
+            self._thread.start()
+            self.say(f'Journal de mise à jour : {self.path}')
+        except BaseException:
+            self.release_update_lock()
+            raise
+
+    def release_update_lock(self):
+        fd = self._update_lock_fd
+        if fd is not None:
+            self._update_lock_fd = None
+            os.close(fd)
 
     def say(self, message):
         # Failure of a display (closed terminal, pipe) must not abort I/O.
@@ -146,7 +173,7 @@ class Journal:
         record={'schema':SCHEMA,'update_id':self.update_id,
                 'timestamp':datetime.now(timezone.utc).isoformat(),
                 'elapsed':round(now-self.start,3),'phase_elapsed':round(now-self.phase_started,3),
-                'event':event,'phase':self.phase,'label':LABELS[self.phase],
+                'event':event,'phase':self.phase,'label':('Espace, confirmation et authentification (graphique)' if self.phase==3 and self.context.get('interaction')=='graphical' else LABELS[self.phase]),
                 'completed':self.completed,'status':'running',**self.context,**details}
         return record
 
@@ -283,4 +310,5 @@ class Journal:
             finally:
                 try:self._file.close()
                 except OSError:self.loss=True
+                self.release_update_lock()
             return not self.loss

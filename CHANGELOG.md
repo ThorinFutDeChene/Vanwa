@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-dev12 — P08.5bis (Manager-only development candidate)
+
+- Graphical native ISO update with explicit device-bound confirmation and native system authentication.
+- Separate trusted host helper, no privilege escalation of the portable code.
+- DEV11 ISO and erasure engines unchanged; Linux graphical path, Windows check/download.
+- Explicit legacy terminal fallback; physical receipt remains separate.
+
 ## 0.1.0-dev11 — P08.7 (development candidate)
 
 - Adaptive erasure and verified logical CLEAR fallback candidate.
