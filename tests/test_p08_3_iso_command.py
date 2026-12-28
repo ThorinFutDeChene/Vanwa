@@ -22,6 +22,9 @@ class NativeCommandTests(unittest.TestCase):
         self.work=Path(tmp.name); self.usb=self.work/"USB ' Vanwa";self.usb.mkdir()
         self.download=self.work/'Téléchargements';self.download.mkdir()
         self.helper=self.usb/'native_iso_apply.py'
+        self.companions=[self.usb/name for name in ('native_update_journal.py','native_update_progress.py')]
+        for item in self.companions:item.write_text('# fixture\n')
+
         self.iso=self.usb/'Vanwa-v0.1.0-dev7-amd64.iso'
         self.env=dict(os.environ,HOME=str(self.work))
 
@@ -35,6 +38,8 @@ class NativeCommandTests(unittest.TestCase):
         self.assertEqual(root,str(self.usb));self.assertEqual(ticket,self.iso.with_suffix('.ticket.json').name)
         self.assertTrue(Path(cwd).is_relative_to(self.work));self.assertFalse(Path(cwd).is_relative_to(self.usb))
         self.assertEqual((Path(cwd)/'native_iso_apply.py').read_bytes(),self.helper.read_bytes())
+        for item in self.companions:
+            self.assertEqual((Path(cwd)/item.name).read_bytes(),item.read_bytes())
 
     def test_missing_helper_never_invokes_python(self):
         script=view.save_native_command(view.native_command(self.helper,self.usb,self.iso),self.usb,destination=self.download)
@@ -58,7 +63,7 @@ class NativeCommandTests(unittest.TestCase):
 
     def test_usb_destination_refused(self):
         with self.assertRaises(ValueError):view.save_native_command('true',self.usb,destination=self.usb)
-        self.assertEqual(list(self.usb.iterdir()),[])
+        self.assertEqual(set(self.usb.iterdir()),set(self.companions))
 
     def test_copy_verifies_roundtrip(self):
         w=Mock();w.clipboard_get.return_value='command';view.copy_native_command(w,'command')

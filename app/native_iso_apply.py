@@ -16,6 +16,19 @@ import stat
 import struct
 import subprocess
 import tempfile
+import sys
+from contextvars import ContextVar
+from native_update_journal import Journal, Cancelled, JournalUnavailable
+
+_OBSERVER=ContextVar("native_update_observer",default=None)
+
+def observed_run(args,**kwargs):
+    observer=_OBSERVER.get()
+    return observer.command(args,**kwargs) if observer else subprocess.run(args,**kwargs)
+
+def report_bytes(metric):
+    observer=_OBSERVER.get()
+    return (lambda done,total:observer.progress(metric,done,total)) if observer else (lambda done,total:None)
 
 SECTOR=512
 ENTRY=struct.Struct('<B3sB3sII')
@@ -32,11 +45,23 @@ def read_json(path):
     if not isinstance(data,dict):raise ValueError('Metadonnees invalides')
     return data
 
-def digest(path):
-    h=hashlib.sha256()
+def digest(path, metric='SHA-256 ISO'):
+    h=hashlib.sha256();progress=report_bytes(metric)
     with Path(path).open('rb') as f:
-        for b in iter(lambda:f.read(1024**2),b''):h.update(b)
+        total=os.fstat(f.fileno()).st_size;done=0;progress(done,total)
+        for b in iter(lambda:f.read(1024**2),b''):
+            h.update(b);done+=len(b);progress(done,total)
     return h.hexdigest()
+
+def copy_iso(source,target):
+    progress=report_bytes('Copie ISO')
+    with source.open('rb') as src,target.open('xb') as dst:
+        total=os.fstat(src.fileno()).st_size;done=0;progress(done,total)
+        for b in iter(lambda:src.read(1024**2),b''):
+            written=dst.write(b)
+            if written!=len(b):raise OSError('Copie ISO incomplète')
+            done+=written;progress(done,total)
+        if done!=total:raise OSError('Taille de copie différente')
 
 def validate(root, ticket_name):
     if not re.fullmatch(r'Vanwa-v[0-9][0-9.dev-]*-amd64\.ticket\.json',ticket_name):
@@ -65,6 +90,8 @@ def validate(root, ticket_name):
         raise ValueError('Zone amorcage insuffisante ou geometrie invalide')
     for key in (ticket['sha256'],meta['iso_sha256']):
         if not isinstance(key,str) or not HEX.fullmatch(key):raise ValueError('SHA-256 invalide')
+    observer=_OBSERVER.get()
+    if observer:observer.set_context(source_version=old,target_version=new,serial=meta['usb_serial'])
     iso=downloads/name
     if iso.is_symlink() or not iso.is_file() or iso.stat().st_size!=size or digest(iso)!=ticket['sha256']:
         raise ValueError('ISO stagee non conforme au ticket')
@@ -111,16 +138,18 @@ def patch_image(path,entry,start,total):
         f.seek(478);f.write(entry);f.flush();os.fsync(f.fileno())
 
 def normalized_digest(path):
-    h=hashlib.sha256()
+    h=hashlib.sha256();progress=report_bytes('SHA-256 ancien amorçage')
     with path.open('rb') as f:
+        total=os.fstat(f.fileno()).st_size;progress(0,total)
         first=f.read(SECTOR)
         if first[510:512]!=b'\x55\xaa':raise ValueError('Ancien amorcage invalide')
-        h.update(first[:478]+bytes(16)+first[494:])
-        for b in iter(lambda:f.read(1024**2),b''):h.update(b)
+        h.update(first[:478]+bytes(16)+first[494:]);done=len(first);progress(done,total)
+        for b in iter(lambda:f.read(1024**2),b''):
+            h.update(b);done+=len(b);progress(done,total)
     return h.hexdigest()
 
 def run(*args, capture=False):
-    return subprocess.run(args,check=True,text=True,stdout=subprocess.PIPE if capture else None).stdout
+    return observed_run(args,check=True,text=True,stdout=subprocess.PIPE if capture else None).stdout
 def lscol(device,column):
     return run('lsblk','-bdrno',column,str(device),capture=True).strip()
 
@@ -145,74 +174,150 @@ def identify(root,meta):
     check()
     return dev,part,check
 
-def apply(root,ticket_name):
-    if os.name!='posix' or not Path('/sys/class/block').is_dir() or os.geteuid()==0:
-        raise ValueError('Lancer depuis un Linux installe, en utilisateur normal')
-    root=Path(root).resolve(strict=True)
-    # This file itself must have been copied to the host, not executed from removable media.
-    if Path(__file__).resolve().is_relative_to(root) or Path.cwd().resolve().is_relative_to(root):
-        raise ValueError('Copier le programme sur le PC et quitter VANWA_DATA avant de lancer')
-    meta,ticket,iso=validate(root,ticket_name)
-    verify_public_asset(ticket)
-    dev,part,check=identify(root,meta)
-    work=Path(tempfile.mkdtemp(prefix='Vanwa-ISO-update-',dir=Path.home()))
-    if work.is_relative_to(root):raise ValueError('Sauvegarde externe obligatoire')
-    data_used=shutil.disk_usage(root).used
-    if shutil.disk_usage(work).free < data_used + meta['iso_bytes'] + ticket['size'] + 256*1024**2:
-        raise OSError('Espace insuffisant pour sauvegarder les donnees et les deux ISO')
-    print('Cle :',dev,meta['usb_serial'],'Zone de demarrage reservee :',meta['data_start_sector']*SECTOR,flush=True)
-    print('Nouvelle ISO :',ticket['version'],'Sauvegarde externe :',work,flush=True)
-    if input('Saisir METTRE A JOUR '+meta['usb_serial']+' : ')!='METTRE A JOUR '+meta['usb_serial']:
-        raise RuntimeError('Mise a jour annulee')
-    run('sudo','-v');check()
+def _apply(root,ticket_name,journal):
+    # All pre-existing validation gates and block-device commands retain their
+    # original order. Phase boundaries are evidence, not control decisions.
+    with journal.step(1):
+        if os.name!='posix' or not Path('/sys/class/block').is_dir() or os.geteuid()==0:
+            raise ValueError('Lancer depuis un Linux installe, en utilisateur normal')
+        root=Path(root).resolve(strict=True)
+        if Path(__file__).resolve().is_relative_to(root) or Path.cwd().resolve().is_relative_to(root):
+            raise ValueError('Copier le programme sur le PC et quitter VANWA_DATA avant de lancer')
+        meta,ticket,iso=validate(root,ticket_name)
+    with journal.step(2):
+        verify_public_asset(ticket)
+        dev,part,check=identify(root,meta)
+        journal.set_context(device=dev.name,boot_reserved_bytes=meta['data_start_sector']*SECTOR)
+    with journal.step(3):
+        work=Path(tempfile.mkdtemp(prefix='Vanwa-ISO-update-',dir=Path.home()))
+        if work.is_relative_to(root):raise ValueError('Sauvegarde externe obligatoire')
+        journal.set_context(backup_path=str(work))
+        data_used=shutil.disk_usage(root).used
+        if shutil.disk_usage(work).free < data_used + meta['iso_bytes'] + ticket['size'] + 256*1024**2:
+            raise OSError('Espace insuffisant pour sauvegarder les donnees et les deux ISO')
+        print('Cle :',dev,meta['usb_serial'],'Zone de demarrage reservee :',meta['data_start_sector']*SECTOR,flush=True)
+        print('Nouvelle ISO :',ticket['version'],'Sauvegarde externe :',work,flush=True)
+        if input('Saisir METTRE A JOUR '+meta['usb_serial']+' : ')!='METTRE A JOUR '+meta['usb_serial']:
+            raise Cancelled('Mise a jour annulee')
+        run('sudo','-v');check()
     new=work/'native-new.img';old=work/'native-old.img';backup=work/'VANWA_DATA.tar'
-    shutil.copyfile(iso,new)
-    if digest(new)!=ticket['sha256']:raise ValueError('Copie ISO alteree')
-    # Read-only backup of the existing native boot prefix, with exact verification.
-    with old.open('xb') as out:
-        subprocess.run(['sudo','dd',f'if={dev}','bs=4M','iflag=count_bytes',f'count={meta["iso_bytes"]}','status=progress'],stdout=out,check=True)
-        out.flush();os.fsync(out.fileno())
-    check()
-    if old.stat().st_size!=meta['iso_bytes'] or normalized_digest(old)!=meta['iso_sha256']:
-        raise ValueError('Amorcage present non conforme a la version enregistree')
-    with old.open('rb') as f:entry=mbr_entry(f.read(SECTOR),meta['data_start_sector'],meta['capacity_bytes']//SECTOR)
-    patch_image(new,entry,meta['data_start_sector'],meta['capacity_bytes']//SECTOR)
-    # No data deletion. Archive all of VANWA_DATA externally; exact comparison.
-    run('tar','-C',str(root),'-cf',str(backup),'.')
-    run('tar','-C',str(root),'--compare','-f',str(backup))
-    with backup.open('rb') as saved:os.fsync(saved.fileno())
-    fd=os.open(work,os.O_RDONLY|os.O_DIRECTORY)
-    try:os.fsync(fd)
-    finally:os.close(fd)
-    check()
-    run('sync','-f',str(root))
-    for line in run('lsblk','-nrpo','NAME,TYPE',str(dev),capture=True).splitlines():
-        p,t=line.split()
-        if t=='part' and subprocess.run(['findmnt','-rn','-S',p],stdout=subprocess.DEVNULL).returncode==0:
-            run('udisksctl','unmount','-b',p)
-    check()
-    if run('lsblk','-nrpo','MOUNTPOINTS',str(dev),capture=True).strip():
-        raise ValueError('Des volumes USB sont encore montes')
-    # Only the bounded native boot image is written; partition 3 remains untouched.
-    run('sudo','dd',f'if={new}',f'of={dev}','bs=4M','conv=fsync','status=progress')
-    check()
-    run('sudo','cmp','-n',str(ticket['size']),str(new),str(dev))
-    run('sudo','blockdev','--rereadpt',str(dev));run('sudo','udevadm','settle')
-    check()
-    if subprocess.run(['findmnt','-rn','-S',str(part)],stdout=subprocess.DEVNULL).returncode!=0:
-        run('udisksctl','mount','-b',str(part))
-    mount=Path(run('findmnt','-rn','-S',str(part),'-o','TARGET',capture=True).strip())
-    if mount!=root:raise ValueError('Montage different ; conserver backup et controler')
-    run('tar','-C',str(root),'--compare','-f',str(backup));check()
-    meta.update(iso_version=ticket['version'],iso_sha256=ticket['sha256'],iso_bytes=ticket['size'])
-    meta.pop('boot_commit',None)
-    path=root/'.vanwa-native.json'
-    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=root,prefix='.vanwa-native-',delete=False) as out:
-        tmp=Path(out.name);json.dump(meta,out,indent=2);out.write('\n');out.flush();os.fsync(out.fileno())
-    check();os.replace(tmp,path);run('sync','-f',str(root));check()
-    print('VANWA_NATIVE_ISO_UPDATE_OK=1')
-    print('Sauvegardes conservees :',work)
+    with journal.step(4):
+        copy_iso(iso,new)
+        if digest(new,'SHA-256 copie ISO')!=ticket['sha256']:raise ValueError('Copie ISO alteree')
+    with journal.step(5):
+        with old.open('xb') as out:
+            observed_run(['sudo','dd',f'if={dev}','bs=4M','iflag=count_bytes',f'count={meta["iso_bytes"]}','status=progress'],stdout=out,check=True)
+            out.flush();os.fsync(out.fileno())
+    with journal.step(6):
+        check()
+        if old.stat().st_size!=meta['iso_bytes'] or normalized_digest(old)!=meta['iso_sha256']:
+            raise ValueError('Amorcage present non conforme a la version enregistree')
+        with old.open('rb') as f:entry=mbr_entry(f.read(SECTOR),meta['data_start_sector'],meta['capacity_bytes']//SECTOR)
+        patch_image(new,entry,meta['data_start_sector'],meta['capacity_bytes']//SECTOR)
+    with journal.step(7):
+        run('tar','-C',str(root),'-cf',str(backup),'.')
+    with journal.step(8):
+        run('tar','-C',str(root),'--compare','-f',str(backup))
+        with backup.open('rb') as saved:os.fsync(saved.fileno())
+        fd=os.open(work,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+        journal.set_context(backup_verified=True)
+    with journal.step(9):
+        check()
+        run('sync','-f',str(root))
+        for line in run('lsblk','-nrpo','NAME,TYPE',str(dev),capture=True).splitlines():
+            p,t=line.split()
+            if t=='part' and observed_run(['findmnt','-rn','-S',p],stdout=subprocess.DEVNULL).returncode==0:
+                run('udisksctl','unmount','-b',p)
+        check()
+        if run('lsblk','-nrpo','MOUNTPOINTS',str(dev),capture=True).strip():
+            raise ValueError('Des volumes USB sont encore montes')
+    with journal.step(10):
+        journal.begin_write()
+        # Only the bounded native boot image is written; partition 3 remains untouched.
+        run('sudo','dd',f'if={new}',f'of={dev}','bs=4M','conv=fsync','status=progress')
+    with journal.step(11):
+        check()
+        run('sudo','cmp','-n',str(ticket['size']),str(new),str(dev))
+        journal.set_context(readback_verified=True)
+    with journal.step(12):
+        run('sudo','blockdev','--rereadpt',str(dev));run('sudo','udevadm','settle')
+        check()
+        if observed_run(['findmnt','-rn','-S',str(part)],stdout=subprocess.DEVNULL).returncode!=0:
+            run('udisksctl','mount','-b',str(part))
+        mount=Path(run('findmnt','-rn','-S',str(part),'-o','TARGET',capture=True).strip())
+        if mount!=root:raise ValueError('Montage different ; conserver backup et controler')
+    with journal.step(13):
+        run('tar','-C',str(root),'--compare','-f',str(backup));check()
+        journal.set_context(data_verified=True)
+    with journal.step(14):
+        meta.update(iso_version=ticket['version'],iso_sha256=ticket['sha256'],iso_bytes=ticket['size'])
+        meta.pop('boot_commit',None)
+        path=root/'.vanwa-native.json'
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=root,prefix='.vanwa-native-',delete=False) as out:
+            tmp=Path(out.name);json.dump(meta,out,indent=2);out.write('\n');out.flush();os.fsync(out.fileno())
+        check();os.replace(tmp,path);run('sync','-f',str(root));check()
+    return work
+
+
+def launch_progress(journal):
+    # Independent host process; never wait for the UI or use elevated rights.
+    if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):return
+    try:
+        subprocess.Popen([sys.executable,str(Path(__file__).with_name('native_update_progress.py')),
+                          str(journal.path),'--pid',str(os.getpid())],stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    except OSError:
+        journal.say('Fenêtre de suivi indisponible ; suivi au terminal maintenu.')
+
+
+def apply(root,ticket_name,*,journal=None,gui=True):
+    if os.name!='posix' or os.geteuid()==0:
+        raise ValueError('Lancer depuis un Linux installe, en utilisateur normal')
+    journal=journal if journal is not None else Journal(root=root)
+    token=_OBSERVER.set(journal)
+    if gui:launch_progress(journal)
+    try:
+        work=_apply(root,ticket_name,journal)
+    except BaseException as exc:
+        status='cancelled' if isinstance(exc,Cancelled) else ('interrupted' if isinstance(exc,(KeyboardInterrupt,EOFError,SystemExit)) else 'failed')
+        code=exit_code(exc)
+        try:journal.finish(status,code,error=exc)
+        finally:
+            journal.say(f'RÉSULTAT : {status.upper()} ; phase {journal.phase}/14 ; code {code}.')
+            journal.say(f'Écriture engagée : {journal.context["write_started"]}. Sauvegarde : {journal.context.get("backup_path","non créée")}')
+            journal.say(f'Journal : {journal.path}. Ne pas relancer ; si écriture engagée, analyser les preuves.')
+        raise
+    else:
+        if not journal.finish('success',0,verified=True):
+            raise JournalUnavailable('Contrôles techniques terminés, preuve durable incomplète ; résultat non confirmé')
+        journal.say('VANWA_NATIVE_ISO_UPDATE_OK=1')
+        journal.say(f'SUCCÈS vérifié : {journal.context["source_version"]} → {journal.context["target_version"]} ; {time_elapsed(journal)} s')
+        journal.say(f'Sauvegardes conservees : {work} ; relecture et données vérifiées.')
+        journal.say(f'Journal : {journal.path}')
+        return work
+    finally:_OBSERVER.reset(token)
+
+
+def time_elapsed(journal):
+    import time
+    return round(time.monotonic()-journal.start,1)
+
+
+def exit_code(exc):
+    if isinstance(exc,subprocess.CalledProcessError):return exc.returncode if exc.returncode>0 else 128-exc.returncode
+    if isinstance(exc,KeyboardInterrupt):return 130
+    if isinstance(exc,SystemExit) and isinstance(exc.code,int):return exc.code
+    return 1
+
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('root',type=Path);p.add_argument('ticket');a=p.parse_args()
-    apply(a.root,a.ticket)
+    try:apply(a.root,a.ticket)
+    except BaseException as exc:
+        # Preserve the actual failing command's status, rather than a pause or
+        # GUI exit code. The original error remains visible in terminal.
+        try:print(f'Échec : {exc}',file=sys.stderr,flush=True)
+        except OSError:pass
+        sys.exit(exit_code(exc))

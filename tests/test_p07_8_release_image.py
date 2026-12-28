@@ -17,6 +17,10 @@ class ImageQualification(unittest.TestCase):
         self.root=Path(temp.name);self.app=self.root/'opt/vanwa';self.app.mkdir(parents=True)
         for name in ('identity.py','ui.py','diagnostic_journal.py','assets/thorinux_logo.png'):
             dest=self.app/name;dest.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/'app'/name,dest)
+        # DEV9 is Manager-only. Keep the synthetic ISO fixture explicitly at
+        # DEV8; no new ISO is built or accepted under its published version.
+        identity=self.app/'identity.py'
+        identity.write_text(identity.read_text().replace('0.1.0-dev9','0.1.0-dev8').replace('P08.5','P08.4'),encoding='utf-8')
         self.sources={'app/'+p.relative_to(self.app).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in self.app.rglob('*') if p.is_file()}
         self.manifest=self.root/'manifest.json';self.commit='0'*40
         self.data={'schema':1,'repository':'ThorinFutDeChene/Vanwa','commit':self.commit,'working_tree_dirty':False,'source_manifest':self.sources,

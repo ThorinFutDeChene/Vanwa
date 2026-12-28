@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-def qualify(payload, work, gui=False):
+def qualify(payload, work, gui=False, expected_version=None):
     payload = Path(payload).resolve(strict=True)
     work = Path(work).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='Vanwa recette ', dir=work) as folder:
@@ -40,6 +40,12 @@ def qualify(payload, work, gui=False):
             env.update(HOME=str(home),XDG_CONFIG_HOME=str(config))
             launcher = ['sh', str(moved / 'Vanwa-Manager-Linux.sh')]
             python_launcher = [sys.executable,'-B',str(moved/'Vanwa-Manager.py')]
+        if expected_version is not None:
+            for cmd in (launcher, python_launcher):
+                result=subprocess.run(cmd + ['--version'],cwd=folder,env=env,check=True,
+                                      text=True,stdout=subprocess.PIPE,timeout=120)
+                if expected_version not in result.stdout.splitlines():
+                    raise RuntimeError('Version du Manager portable différente')
         args = ['--qualification-gui' if gui else '--qualification']
         subprocess.run(launcher + args, cwd=folder, env=env, check=True, timeout=120)
         subprocess.run(python_launcher + args, cwd=folder, env=env, check=True, timeout=120)
@@ -51,5 +57,6 @@ if __name__ == '__main__':
     parser.add_argument('payload', type=Path)
     parser.add_argument('--work', type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument('--gui', action='store_true')
+    parser.add_argument('--expected-version')
     args = parser.parse_args()
-    qualify(args.payload, args.work, args.gui)
+    qualify(args.payload, args.work, args.gui, args.expected_version)

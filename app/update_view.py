@@ -6,18 +6,37 @@ import tempfile
 from queue import Queue, Empty
 from threading import Thread
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from identity import VERSION
 from update_service import MARKER, _regular, check_updates, download_asset, iso_state
 from portable_update import activate, install_root_launcher
 from export_destination import downloads_directory
+from native_update_progress import latest_update, recover_result, result_summary, export_journal
 
 def native_command(helper, root, iso):
     """The pasted block stops at the first failure and never runs from USB."""
-    return ('(\nset -eu\nW=$(mktemp -d "$HOME/Vanwa-ISO-install.XXXXXXXX")\n'
-            f'cp -- {shlex.quote(str(helper))} "$W/native_iso_apply.py"\n'
-            f'cd "$W"\npython3 native_iso_apply.py {shlex.quote(str(root))} '
-            f'{shlex.quote(iso.with_suffix(".ticket.json").name)}\n)')
+    helper = Path(helper)
+    files = (helper, helper.with_name('native_update_journal.py'),
+             helper.with_name('native_update_progress.py'))
+    copies = ''.join(f'cp -- {shlex.quote(str(item))} "$W/{item.name}" || exit $?\n'
+                     for item in files)
+    target_version = iso.name.removeprefix('Vanwa-v').removesuffix('-amd64.iso')
+    # Explicit propagation of each setup failure: POSIX shells may disable
+    # errexit inside a subshell on the left of ||.
+    return ('(\numask 077\nrc=0\n(\nW=$(mktemp -d "$HOME/Vanwa-ISO-install.XXXXXXXX") || exit $?\n'
+            + copies +
+            'cd "$W" || exit $?\n'
+            f'python3 native_iso_apply.py {shlex.quote(str(root))} '
+            f'{shlex.quote(iso.with_suffix(".ticket.json").name)}\n'
+            ') || rc=$?\n'
+            'printf "\\nCode de sortie du script : %s (le journal confirme le résultat).\\n" "$rc" >&2 || :\n'
+            f'printf "%s\\n" {shlex.quote("ISO cible : "+target_version)} >&2 || :\n'
+            'printf "%s\\n" "Preuves locales : $HOME/.local/state/vanwa/native-updates/" >&2 || :\n'
+            'if [ -t 0 ] && [ -t 1 ]; then\n'
+            '  printf "%s" "Appuyer sur Entrée pour fermer cette étape. " >&2 || :\n'
+            '  IFS= read -r pause || :\n'
+            'fi\nexit "$rc"\n)')
+
 
 
 def save_native_command(command, root, *, destination=None):
@@ -113,7 +132,7 @@ class UpdatePanel:
             messagebox.showinfo('Mise à jour ISO','ISO téléchargée et vérifiée. Brancher la clé sur un PC Linux pour appliquer la mise à jour native protégée. Ne pas reformater.',parent=self.dialog or self.window)
             return
         dialog=tk.Toplevel(self.window);dialog.title('Installer la nouvelle ISO native depuis Linux')
-        ttk.Label(dialog,text='Option recommandée : enregistrer le script sur ce PC. Ferme Vanwa Manager avant de le lancer. Il sauvegarde la partition de données et demande confirmation avant toute écriture.',wraplength=550,padding=10).pack()
+        ttk.Label(dialog,text='Option recommandée : enregistrer le script sur ce PC. Ferme Vanwa Manager avant de le lancer. La fenêtre de suivi apparaît sur le PC hôte si elle est disponible. La confirmation et sudo restent dans le terminal. La partition de données est sauvegardée avant écriture.',wraplength=550,padding=10).pack()
         helper=Path(__file__).resolve().parent/'native_iso_apply.py'
         command=native_command(helper,self.root,path)
         text=tk.Text(dialog,width=75,height=8,wrap='word');text.insert('1.0',command);text.configure(state='disabled');text.pack(padx=10,pady=10)
@@ -170,6 +189,60 @@ class UpdatePanel:
                        state='disabled' if self.busy else 'normal').pack(anchor='w',pady=6)
         ttk.Button(frame,text='Vérifier maintenant',command=self.start_check,
                    state='disabled' if self.busy else 'normal').pack(anchor='w')
+        ttk.Button(frame,text='Dernier résultat ISO sur ce PC',command=self.show_native_result).pack(anchor='w',pady=6)
+    def show_native_result(self):
+        window=tk.Toplevel(self.dialog or self.window);window.title('Dernier résultat ISO sur ce PC')
+        frame=ttk.Frame(window,padding=16);frame.pack(fill='both',expand=True)
+        status=tk.StringVar(master=window,value='Lecture des preuves locales…')
+        ttk.Label(frame,textvariable=status,wraplength=620).pack(fill='x',pady=8)
+        export_button=ttk.Button(frame,text='Exporter le journal de mise à jour',state='disabled')
+        export_button.pack(anchor='e',pady=4)
+        ttk.Button(frame,text='Fermer',command=window.destroy).pack(anchor='e',pady=4)
+        def background(action, finish):
+            results=Queue(maxsize=1)
+            def work():
+                try:results.put((action(),None))
+                except (OSError,ValueError) as exc:results.put((None,str(exc)))
+            def poll():
+                if not window.winfo_exists():return
+                try:value,error=results.get_nowait()
+                except Empty:window.after(100,poll);return
+                finish(value,error)
+            Thread(target=work,daemon=True,name='vanwa-native-result').start()
+            window.after(100,poll)
+        def read():
+            journal=latest_update()
+            return (journal,recover_result(journal)) if journal is not None else (None,None)
+        def ready(value,error):
+            if error is not None:
+                status.set(f'Preuves locales indisponibles : {error}')
+                return
+            journal,reader=value
+            if journal is None:
+                status.set('Aucun journal local de mise à jour ISO trouvé sur ce PC. Une ancienne mise à jour sans journal ne peut pas être déclarée réussie.')
+                return
+            status.set(result_summary(reader.model)+f'\nJournal : {journal}')
+            def export():
+                try:
+                    folder=filedialog.askdirectory(parent=window,initialdir=str(downloads_directory()),mustexist=True)
+                    if not folder:return
+                    dest=Path(folder).resolve(strict=True)
+                    root=self.root.resolve(strict=True)
+                    if dest.is_relative_to(root) or (root.is_mount() and dest.stat().st_dev==root.stat().st_dev):
+                        raise ValueError('Choisir un dossier sur le PC hôte, hors de la clé Vanwa.')
+                except (OSError,ValueError) as exc:
+                    messagebox.showerror('Mise à jour ISO',str(exc),parent=window)
+                    return
+                export_button.configure(state='disabled')
+                def exported(result,error):
+                    export_button.configure(state='normal')
+                    if error is not None:
+                        messagebox.showerror('Mise à jour ISO',f'Export impossible : {error}',parent=window)
+                    else:
+                        messagebox.showinfo('Mise à jour ISO',f'Journal local exporté : {result}',parent=window)
+                background(lambda:export_journal(journal,dest),exported)
+            export_button.configure(state='normal',command=export)
+        background(read,ready)
     def create_launcher(self):
         if self.busy:
             return

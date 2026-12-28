@@ -2,6 +2,9 @@
 # Native Debian live-build in an isolated debootstrap chroot, no Docker.
 set -euo pipefail
 project=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
+# Refuse a Manager-only checkout before any privilege request or filesystem change.
+source_version=$(python3 -B -c 'import sys; sys.path.insert(0,sys.argv[1]); from identity import VERSION; print(VERSION)' "$project/app")
+[[ "$source_version" == 0.1.0-dev8 ]] || { echo 'ARRET : lot Manager seul ; reconstruire depuis le tag ISO exact' >&2; exit 1; }
 [[ $(uname -m) == x86_64 ]] || { echo 'Hote amd64 requis'; exit 1; }
 if [[ $EUID != 0 ]]; then
     mkdir -p "$project/dist"

@@ -1,0 +1,147 @@
+name: Vanwa DEV9 qualification and release
+on:
+  push:
+    branches: ['release/vanwa-0.1.0-dev9-p08.5']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vanwa-dev9-release
+  cancel-in-progress: false
+jobs:
+  tests:
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev9-p08.5'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.13', '3.14']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-test.txt
+      - name: Non-destructive complete suite
+        run: |
+          set -o pipefail
+          for script in scripts/*.sh; do bash -n "$script"; done
+          PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/qualification.log"
+          python - <<'PYCODE'
+          import os, pathlib, re
+          text = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'qualification.log').read_text()
+          m = re.search(r'^Ran (\d+) tests ', text, re.M)
+          assert m and int(m[1]) == 1648, 'Complete suite including new P08.5 tests required'
+          PYCODE
+  manager:
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev9-p08.5'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Portable Manager focused tests
+        run: |
+          python -m unittest discover -s tests -p test_p08_manager.py -v
+          python -m unittest discover -s tests -p 'test_native_update_p085*.py' -v
+      - name: Real Linux Tk clipboard and ATA probe dialogs
+        if: runner.os == 'Linux'
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth python3-tk
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_3_iso_command.py -v 2>&1 | tee "$RUNNER_TEMP/iso-command.log"
+          grep -E '^test_real_dialog_copy_and_saved_script .* \.\.\. ok$' "$RUNNER_TEMP/iso-command.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p08_4_ata_recheck.py -v 2>&1 | tee "$RUNNER_TEMP/ata-recheck.log"
+          grep -E '^test_real_dialog_limits_and_does_not_execute .* \.\.\. ok$' "$RUNNER_TEMP/ata-recheck.log"
+          grep -E '^test_real_dialog_cancel_waits_for_probe .* \.\.\. ok$' "$RUNNER_TEMP/ata-recheck.log"
+          xvfb-run -a python -m unittest discover -s tests -p 'test_native_update_p085*.py' -v 2>&1 | tee "$RUNNER_TEMP/p085-tk.log"
+          grep -E '^test_real_progress_window .* \.\.\. ok$' "$RUNNER_TEMP/p085-tk.log"
+          grep -E '^test_real_progress_failure_and_parent_gone .* \.\.\. ok$' "$RUNNER_TEMP/p085-tk.log"
+      - if: runner.os == 'Linux'
+        run: python scripts/build-manager.py
+      - if: runner.os == 'Windows'
+        run: python scripts/build-manager.py --windows
+      - name: Qualify relocated Manager
+        run: python scripts/qualify-manager.py dist/Vanwa-Portable --expected-version 0.1.0-dev9
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: combined-manager-payload
+          path: dist/Vanwa-Portable/
+          if-no-files-found: error
+          retention-days: 7
+  bundle:
+    needs: manager
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: combined-manager-payload
+          path: ${{ runner.temp }}/manager-payload
+      - name: Verify identical combined payload, package and relaunch
+        run: |
+          set -Eeuo pipefail
+          P="$RUNNER_TEMP/manager-payload"
+          python scripts/qualify-manager.py "$P" --expected-version 0.1.0-dev9
+          mkdir "$RUNNER_TEMP/manager-asset"
+          Z="$RUNNER_TEMP/manager-asset/Vanwa-Manager-0.1.0-dev9-portable.zip"
+          python scripts/package-dev-manager.py "$P" "$Z"
+          python -m zipfile -e "$Z" "$RUNNER_TEMP/exact-zip-extracted"
+          python scripts/qualify-manager.py "$RUNNER_TEMP/exact-zip-extracted" --expected-version 0.1.0-dev9
+          for entry in '0.1.0-dev7:fac0f49874a653fc2c7b93282dd4f56a4fa4c20a' '0.1.0-dev8:880cd8ef0b64266fba6681f8245fa2c83990b159'; do
+            version=${entry%%:*}
+            commit=${entry#*:}
+            legacy="$RUNNER_TEMP/legacy-$version"
+            mkdir "$legacy"
+            git archive "$commit" app packaging | tar -xf - -C "$legacy"
+            python scripts/qualify-manager-upgrade.py "$legacy" "$version" "$Z"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-manager-zip
+          path: ${{ runner.temp }}/manager-asset/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  publish:
+    needs: [tests, manager, bundle]
+    if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev9-p08.5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-manager-zip
+          path: ${{ runner.temp }}/release-assets
+      - name: Publish only verified Manager DEV9 prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-dev9-ci.sh "$RUNNER_TEMP/release-assets"

@@ -1,8 +1,9 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev8 (development candidate)
-Checkpoint: P08.4
+Version Manager: 0.1.0-dev9 (development candidate)
+Version ISO Eraser publiée: 0.1.0-dev8
+Checkpoint: P08.5
 
 ## Architecture
 
@@ -231,3 +232,7 @@ Manager uniquement : la DEV6 reste la dernière ISO qualifiée. Copie relue avec
 ### P08.4 — Contrôle guidé du gel ATA
 
 Vérification en lecture seule sur SSD sélectionné, protocole worker sans jeton, identité et topologie recontrôlées avant/après, journal conservé. Pas de dégel automatique qualifié, aucun changement de sécurité/antiveille. Rapport et confirmation d’effacement restent indépendants. Manager distingue ces nouveaux journaux de diagnostic (aucun effacement). Voir docs/P08.4-ATA-recheck.md.
+
+### P08.5 — Progression et résultat persistant de la mise à jour ISO
+
+Manager uniquement ; ISO DEV8 inchangée. Phases et mesures réelles depuis le PC hôte, journal technique et résultat durable, fermeture sans interrompre une écriture et consultation ultérieure. Les sauvegardes et contrôles natifs restent obligatoires. Voir [P08.5-native-update-progress.md](P08.5-native-update-progress.md). Recettes matérielles restant indépendantes de la CI.

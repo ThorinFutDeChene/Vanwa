@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-dev8 — P08.4 (candidate)
+## 0.1.0-dev9 — P08.5 (Manager-only candidate)
+
+- Show real native ISO update phases and measured activity from the host, with indeterminate tracking where necessary.
+- Keep host-side structured journal and durable result; no automatic retry or formatting, and no success inferred from terminal/window closure.
+- Preserve the published Eraser DEV8 ISO, native-write safety gates and legacy updater compatibility.
+
+## 0.1.0-dev8 — P08.4 (published prerelease)
 
 - Guided ATA Frozen diagnosis and explicit bounded read-only recheck.
 - No automatic power transition or security bypass; identity, topology, storage and journal checked, fresh selection and confirmation required before any erase.
