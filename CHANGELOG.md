@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-dev9 — P08.5 (Manager-only candidate)
+## 0.1.0-dev10 — P08.6 (candidate)
+
+- Explicit poweroff/reboot buttons on live inventory and ATA recheck dialog; disabled while checking or erasing. Existing post-intervention actions are preserved with restart added.
+- Confirmation, live authorization, USB synchronization, recheck, and non-forced systemctl only; retained audit distinguishes reboot from shutdown and never claims actual completion.
+- DEV9 host-side observable native ISO update remains present. No automatic reboot, thaw, or erasure; no change to physical engines.
+
+## 0.1.0-dev9 — P08.5 (published Manager-only prerelease)
 
 - Show real native ISO update phases and measured activity from the host, with indeterminate tracking where necessary.
 - Keep host-side structured journal and durable result; no automatic retry or formatting, and no success inferred from terminal/window closure.

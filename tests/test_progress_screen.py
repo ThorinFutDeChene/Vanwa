@@ -235,6 +235,7 @@ class TerminalResultTests(unittest.TestCase):
             update=Mock(),
             body=Mock(),
             button=Mock(),
+            label=Mock(),
             home=Mock(),
             shutdown=Mock(),
         )
@@ -260,6 +261,9 @@ class TerminalResultTests(unittest.TestCase):
         )
         app.progress_clock.stop.assert_called_once()
         app.shutdown.assert_not_called()
+        labels=[c.args[1] for c in app.button.call_args_list]
+        self.assertIn("Éteindre le PC", labels)
+        self.assertIn("Redémarrer le PC", labels)
         app.root.destroy.assert_not_called()
         self.assertIn("aucune extinction automatique", app.detail.configure.call_args.kwargs["text"])
 

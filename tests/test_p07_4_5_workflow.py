@@ -32,6 +32,8 @@ class ApprovalTests(unittest.TestCase):
         a = Mock()
         a.disks = disks
         a.physical_mode = physical
+        a.running = a.shutdown_pending = a.ata_recheck_active = False
+        a.last_intervention_result = None
         a.tree.selection.return_value = selection
         a.client.get.return_value = 'Client fictif'
         return a

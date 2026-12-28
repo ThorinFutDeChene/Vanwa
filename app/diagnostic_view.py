@@ -109,16 +109,17 @@ def summary(path, *, detailed=False):
     final_data = last.get('data', {})
     journal_kind = first.get('data', {}).get('environment', {}).get('journal_kind')
     shutdown = journal_kind == 'manual_shutdown'
+    power_label = 'Redémarrage' if first.get('data', {}).get('environment', {}).get('power_action') == 'reboot' else 'Arrêt'
     recheck = journal_kind == 'ata_recheck'
     if last.get('event') != 'intervention.end':
-        state = ('Arrêt : journal incomplet' if shutdown else
+        state = (f'{power_label} : journal incomplet' if shutdown else
                  'Contrôle ATA incomplet (non certifié)' if recheck else 'Interrompu / incomplet')
     elif shutdown:
         state = {
-            'SHUTDOWN_REQUEST_ACCEPTED': 'Arrêt demandé, accepté (non confirmé)',
-            'SHUTDOWN_FAILED': 'Arrêt : échec',
-            'SHUTDOWN_CANCELLED': 'Arrêt annulé',
-        }.get(final_data.get('status'), 'Arrêt : résultat inconnu')
+            'SHUTDOWN_REQUEST_ACCEPTED': f'{power_label} demandé, accepté (non confirmé)',
+            'SHUTDOWN_FAILED': f'{power_label} : échec',
+            'SHUTDOWN_CANCELLED': f'{power_label} annulé',
+        }.get(final_data.get('status'), f'{power_label} : résultat inconnu')
     elif recheck:
         state = {
             'ATA_RECHECK_READY': 'Contrôle ATA favorable (aucun effacement)',

@@ -79,6 +79,7 @@ class App:
         self.summary_failed = False
         self.shutdown_pending = False
         self.ata_recheck_active = False
+        self.previous_firmware_uncertain = False
         self.progress_clock = ProgressClock()
         self.estimate_allowed = False
         self.clock_job = None
@@ -138,12 +139,14 @@ class App:
     def clear(self):
         for w in self.body.winfo_children(): w.destroy()
     def home(self):
-        if getattr(self, "ata_recheck_active", False) is True or App.documents_pending(self):
+        if (getattr(self, "running", False) is True or getattr(self, "shutdown_pending", False) is True
+                or getattr(self, "ata_recheck_active", False) is True or App.documents_pending(self)):
             return
 
         self.last_intervention_result = None
         self.document_recovery = None
         self.final_actions = None
+        self.final_power_actions = None
         self.last_operation_records = ()
         self.summary_failed = False
         self.shutdown_pending = False
@@ -178,6 +181,19 @@ class App:
         if self.physical_mode:
             self.button(actions, "Vérifier SSD ATA", self.check_selected_ata).pack(side="left", padx=4)
         self.button(actions,"EFFACER LES SUPPORTS" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
+        if self.physical_mode:
+            self.power_controls = tk.Frame(self.body, bg=BG)
+            self.power_controls.pack(fill="x", pady=(0, 4))
+            App.add_power_buttons(self, self.power_controls, idle=True)
+
+    def add_power_buttons(self, parent, *, idle=False):
+        # Separate row: these actions must remain legible on small screens.
+        self.power_state = self.label(parent, "", 10, MUTED)
+        self.power_state.pack(side="left", fill="x", expand=True)
+        self.shutdown_button = self.button(parent, "Éteindre le PC", lambda: App.shutdown(self, idle=idle))
+        self.restart_button = self.button(parent, "Redémarrer le PC", lambda: App.shutdown(self, idle=idle, action="reboot"))
+        self.restart_button.pack(side="right", padx=(5, 0))
+        self.shutdown_button.pack(side="right", padx=5)
     def toggle_inventory(self):
         if self.live_mode:
             self.inventory = True
@@ -208,7 +224,8 @@ class App:
         ATARecheckView(self, disk, previous_journal=previous_journal, previous_report=previous_report)
 
     def confirm(self):
-        if getattr(self, "ata_recheck_active", False) is True:
+        if (getattr(self, "ata_recheck_active", False) is True or getattr(self, "shutdown_pending", False) is True
+                or getattr(self, "running", False) is True or App.documents_pending(self)):
             return
         ds=[self.disks[int(x)] for x in self.tree.selection()]
         if self.physical_mode and any(not admissible(d) for d in ds):
@@ -815,6 +832,9 @@ class App:
                         or bool(result.internal_error)
                     )
                     self.last_operation_records = result.records
+                    if getattr(self, "physical_mode", False) and (result.unresolved_count or any(
+                            outcome.technical_result in ("INDÉTERMINÉ", "ANNULATION") for _, outcome in result.records)):
+                        self.previous_firmware_uncertain = True
                     self.running = False
                     self.progress_clock.update(result.final_percent)
                     self.update(
@@ -969,15 +989,12 @@ class App:
                     if result.records and not result.export_failed and not result.recap_failed and not result.internal_error:
                         self.button(final_actions, "Signer le rapport", lambda: App.sign_report(self)).pack(side="left", padx=5)
 
-                    self.shutdown_button = self.button(
-                        final_actions,
-                        "Éteindre l'ordinateur",
-                        self.shutdown,
-                        True,
-                    )
-                    self.shutdown_button.pack(
-                        side="left", padx=5
-                    )
+                    old_power = getattr(self, "final_power_actions", None)
+                    if old_power is not None and old_power.winfo_exists():
+                        old_power.destroy()
+                    power_actions = self.final_power_actions = tk.Frame(self.body, bg=BG)
+                    power_actions.pack(fill="x", pady=5)
+                    App.add_power_buttons(self, power_actions)
 
                     from document_recovery import recovery_required, recovery_possible
 
@@ -1100,12 +1117,17 @@ class App:
         from signature_dialog import show_signature
         show_signature(self)
 
-    def shutdown(self):
+    def shutdown(self, *, idle=False, action="poweroff", extra_buttons=()):
+        if action not in ("poweroff", "reboot"):
+            raise ValueError("Action système inconnue")
+        restart = action == "reboot"
+        noun = "Redémarrage" if restart else "Extinction"
         terminal = getattr(self, "last_intervention_result", None)
         if (
             self.running
             or self.shutdown_pending
-            or (not self.last_operation_records and terminal is None)
+            or getattr(self, "ata_recheck_active", False) is True
+            or (not self.last_operation_records and terminal is None and not idle)
         ):
             return
 
@@ -1115,14 +1137,18 @@ class App:
         audit_error = ""
         audit_status = "SHUTDOWN_CANCELLED"
 
-        self.shutdown_button.configure(state="disabled")
-        self.return_button.configure(state="disabled")
+        buttons = []
+        for widget in (getattr(self, "shutdown_button", None), getattr(self, "restart_button", None),
+                       getattr(self, "return_button", None), *extra_buttons):
+            if widget is not None and widget not in buttons and (not hasattr(widget, "winfo_exists") or widget.winfo_exists()):
+                buttons.append(widget)
+                widget.configure(state="disabled")
 
         try:
             if self.live_shutdown:
                 try:
-                    audit = ShutdownAudit(self.output)
-                    audit.emit("shutdown.clicked",
+                    audit = ShutdownAudit(self.output, action=action)
+                    audit.emit("shutdown.clicked", action=action,
                                outcome=getattr(terminal, "status", None),
                                missing_reports=sum(not o.exported for _, o in self.last_operation_records))
                     audit_error = audit.error
@@ -1131,13 +1157,15 @@ class App:
             message = shutdown_message(
                 self.last_operation_records,
                 terminal.recap_failed if terminal is not None else self.summary_failed,
-                terminal=terminal is not None,
+                terminal=terminal is not None, idle=idle, action=action,
                 unresolved=getattr(terminal, "unresolved_count", 0),
             )
             if getattr(terminal, "internal_error", ""):
                 message += "\n\nIntervention interrompue : erreur interne."
+            if getattr(self, "previous_firmware_uncertain", False):
+                message += "\n\nUne intervention antérieure n’a pas confirmé la fin du firmware. Vérifier son état avant toute action système."
             if App.documents_pending(self):
-                message += "\n\nConfirmer l’extinction abandonne explicitement les exports en attente ; les journaux conservés ne sont pas supprimés."
+                message += "\n\nConfirmer cette action abandonne explicitement les exports en attente ; les journaux conservés ne sont pas supprimés."
 
             if audit_error:
                 message += "\n\nDiagnostic de l’arrêt indisponible : " + audit_error
@@ -1145,11 +1173,11 @@ class App:
             if not self.live_shutdown:
                 message += (
                     "\n\nMode recette : "
-                    "aucune extinction réelle."
+                    "aucune action système réelle."
                 )
 
             if not messagebox.askyesno(
-                "Extinction de l'ordinateur",
+                noun + " de l’ordinateur",
                 message,
                 icon="warning",
                 default="no",
@@ -1159,10 +1187,17 @@ class App:
                 return
 
             if audit is not None:
-                audit.emit("shutdown.confirmed",
+                audit.emit("shutdown.confirmed", action=action,
                            abandoning_pending_documents=App.documents_pending(self))
             audit_status = "SHUTDOWN_FAILED"
 
+            # Recheck after the modal confirmation (Tk nested event loop).
+            if self.running or getattr(self, "ata_recheck_active", False) is True:
+                raise RuntimeError("Opération encore active ; action système refusée.")
+            power_state = getattr(self, "power_state", None)
+            if power_state is not None and power_state.winfo_exists():
+                power_state.configure(text="Synchronisation des données…")
+                self.root.update_idletasks()
             result = request_poweroff(
                 running=self.running,
                 records=self.last_operation_records,
@@ -1170,24 +1205,27 @@ class App:
                 application=__file__,
                 output=self.output,
                 terminal=terminal is not None,
+                idle=idle, action=action,
                 audit=audit,
             )
 
             if result == "SIMULATED":
                 messagebox.showinfo(
-                    "Extinction simulée",
-                    "Demande d'extinction validée.\n"
+                    noun + " simulé(e)",
+                    "Demande validée.\n"
                     "L'ordinateur reste allumé "
                     "en mode recette.",
                 )
             else:
                 accepted = True
                 audit_status = "SHUTDOWN_REQUEST_ACCEPTED"
-                self.status.configure(
-                    text="EXTINCTION DEMANDÉE"
-                )
+                if power_state is not None and power_state.winfo_exists():
+                    power_state.configure(text=noun + " demandé(e).")
+                status = getattr(self, "status", None)
+                if status is not None and (not hasattr(status, "winfo_exists") or status.winfo_exists()):
+                    status.configure(text=noun.upper() + " DEMANDÉ(E)")
                 if audit is not None:
-                    audit.emit("shutdown.request_accepted", completion_confirmed=False)
+                    audit.emit("shutdown.request_accepted", action=action, completion_confirmed=False)
 
         except Exception as exc:
             if audit is not None:
@@ -1196,7 +1234,7 @@ class App:
             if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
                 error += "\n" + str(exc.stderr).strip()
             messagebox.showerror(
-                "Extinction impossible",
+                noun + " impossible",
                 error,
             )
 
@@ -1207,12 +1245,13 @@ class App:
                     messagebox.showwarning("Diagnostic d’arrêt incomplet", audit.error)
             if not accepted:
                 self.shutdown_pending = False
-                self.shutdown_button.configure(
-                    state="normal"
-                )
-                self.return_button.configure(
-                    state="disabled" if App.documents_pending(self) else "normal"
-                )
+                power_state = getattr(self, "power_state", None)
+                if power_state is not None and power_state.winfo_exists():
+                    power_state.configure(text="")
+                for widget in buttons:
+                    if not hasattr(widget, "winfo_exists") or widget.winfo_exists():
+                        widget.configure(state="disabled" if widget is getattr(self, "return_button", None)
+                                         and App.documents_pending(self) else "normal")
 
     def close(self):
         if App.documents_pending(self):

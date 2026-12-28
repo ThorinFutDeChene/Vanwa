@@ -1,9 +1,9 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version Manager: 0.1.0-dev9 (development candidate)
-Version ISO Eraser publiée: 0.1.0-dev8
-Checkpoint: P08.5
+Version Manager: 0.1.0-dev10 (development candidate)
+Version ISO Eraser candidate: 0.1.0-dev10 (base publiée DEV8)
+Checkpoint: P08.6
 
 ## Architecture
 
@@ -236,3 +236,7 @@ Vérification en lecture seule sur SSD sélectionné, protocole worker sans jeto
 ### P08.5 — Progression et résultat persistant de la mise à jour ISO
 
 Manager uniquement ; ISO DEV8 inchangée. Phases et mesures réelles depuis le PC hôte, journal technique et résultat durable, fermeture sans interrompre une écriture et consultation ultérieure. Les sauvegardes et contrôles natifs restent obligatoires. Voir [P08.5-native-update-progress.md](P08.5-native-update-progress.md). Recettes matérielles restant indépendantes de la CI.
+
+## P08.6 — Actions système manuelles du Live
+
+Retour utilisateur HP 28/12/2026 : sur l'inventaire et le dialogue de contrôle SSD ATA, il manque les commandes de redémarrage et extinction. Le Live propose les deux boutons, également après intervention. Aucune action automatique, aucun contournement du firmware. Confirmation explicite, synchronisation des données, revalidation de l'environnement Live, `systemctl poweroff` ou `systemctl reboot` sans force. Blocage pendant un traitement ou contrôle ATA ; alerte si un firmware antérieur demeure indéterminé ou des exports restent en attente. Le journal de demande conservé distingue redémarrage et arrêt ; il ne certifie pas l'extinction réelle. Manager P08.5 reste compatible et son suivi d'ISO est conservé.

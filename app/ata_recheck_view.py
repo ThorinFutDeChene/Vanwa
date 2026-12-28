@@ -32,6 +32,23 @@ class ATARecheckView:
         self.close_button.pack(side='left',padx=4)
         self.home_button=ttk.Button(actions,text='Retour à l’inventaire',command=self.home)
         self.home_button.pack(side='left',padx=4)
+        self.power_buttons = ()
+        if getattr(app, 'physical_mode', False):
+            power = ttk.Frame(frame);power.pack(fill='x', pady=(8,0))
+            shutdown = ttk.Button(power,text='Éteindre le PC',command=lambda:self.power('poweroff'))
+            restart = ttk.Button(power,text='Redémarrer le PC',command=lambda:self.power('reboot'))
+            restart.pack(side='right',padx=4);shutdown.pack(side='right',padx=4)
+            self.power_buttons = (shutdown,restart)
+
+    def power(self, action):
+        if self.active or self.app.running or self.app.shutdown_pending:
+            return
+        self.app.shutdown(idle=True, action=action, extra_buttons=self.power_buttons)
+        if self.app.shutdown_pending:
+            self.status.set('Demande système acceptée ; attendre la fin.')
+            for b in (self.start_button,self.close_button,self.home_button,*self.power_buttons):
+                b.configure(state='disabled')
+
 
     def start(self):
         if self.active or self.attempts >= MAX_ATTEMPTS or self.app.running or self.app.shutdown_pending:
@@ -40,6 +57,7 @@ class ATARecheckView:
         self.active = self.app.running = self.app.ata_recheck_active = True
         self.cancel.clear()
         self.start_button.configure(state='disabled');self.home_button.configure(state='disabled')
+        for b in self.power_buttons:b.configure(state='disabled')
         self.close_button.configure(text='Annuler la vérification')
         self.status.set(f'Vérification {self.attempts}/{MAX_ATTEMPTS} en cours… aucune écriture sur le SSD.')
         def work():
@@ -58,6 +76,7 @@ class ATARecheckView:
             self.window.after(100,self.poll);return
         self.active = self.app.running = self.app.ata_recheck_active = False
         self.close_button.configure(text='Fermer');self.home_button.configure(state='normal')
+        for b in self.power_buttons:b.configure(state='normal')
         if self.cancel.is_set():
             result=Reading('CANCELLED', 'Vérification annulée ; aucun effacement lancé.', result.journal)
         message=result.message
@@ -70,6 +89,7 @@ class ATARecheckView:
         self.status.set(message)
 
     def close(self):
+        if self.app.shutdown_pending:return
         if self.active:
             self.cancel.set()
             self.status.set('Annulation demandée. Fin de la vérification en lecture seule en attente (délai borné).')
@@ -77,5 +97,5 @@ class ATARecheckView:
         self.window.grab_release();self.window.destroy()
 
     def home(self):
-        if self.active:return
+        if self.active or self.app.shutdown_pending:return
         self.close();self.app.home()

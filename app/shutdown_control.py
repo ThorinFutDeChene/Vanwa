@@ -41,8 +41,11 @@ def live_authorized(requested, application, output):
         return False
 
 
-def shutdown_message(records, summary_failed=False, *, terminal=False, unresolved=0):
-    if not records and not terminal:
+def shutdown_message(records, summary_failed=False, *, terminal=False, unresolved=0,
+                     idle=False, action='poweroff'):
+    if action not in ('poweroff', 'reboot'):
+        raise ValueError('Action système inconnue')
+    if not records and not terminal and not idle:
         raise ValueError("Aucune intervention terminee")
 
     missing = sum(
@@ -55,7 +58,9 @@ def shutdown_message(records, summary_failed=False, *, terminal=False, unresolve
         for _, outcome in records
     )
 
-    lines = ["Éteindre l'ordinateur ?"]
+    lines = ["Redémarrer l'ordinateur ?" if action == 'reboot' else "Éteindre l'ordinateur ?"]
+    if idle and not records and not terminal:
+        lines.append("Aucune intervention d’effacement en cours. Les documents déjà enregistrés seront conservés.")
 
     if anomalies:
         lines.append(
@@ -66,7 +71,7 @@ def shutdown_message(records, summary_failed=False, *, terminal=False, unresolve
     if unresolved:
         lines.append(f"{unresolved} support(s) sans résultat confirmé.")
     if unresolved or any(outcome.technical_result in ("INDÉTERMINÉ", "ANNULATION") for _, outcome in records):
-        lines.append("Une opération firmware peut encore être active. Vérifier son état avant extinction.")
+        lines.append("Une opération firmware peut encore être active. Vérifier son état avant toute action système.")
 
     if missing:
         lines.append(
@@ -99,8 +104,12 @@ def request_poweroff(
     runner=None,
     terminal=False,
     audit=None,
+    idle=False,
+    action='poweroff',
 ):
-    if running or (not records and not terminal):
+    if action not in ('poweroff', 'reboot'):
+        raise ValueError('Action système inconnue')
+    if running or (not records and not terminal and not idle):
         raise RuntimeError(
             "Extinction interdite avant la fin "
             "de l'intervention"
@@ -140,10 +149,10 @@ def request_poweroff(
     # Before systemctl can terminate this process, durably record the exact
     # non-forced request. The final completion cannot be claimed after exit.
     if audit is not None:
-        audit.emit("shutdown.request", confirmed=True)
+        audit.emit("shutdown.request", confirmed=True, action=action)
 
     runner(
-        ["/usr/bin/systemctl", "poweroff"],
+        ["/usr/bin/systemctl", action],
         check=True,
         capture_output=True,
         text=True,
@@ -156,14 +165,15 @@ def request_poweroff(
 
 class ShutdownAudit:
     """Independent retained diagnostic, not appended to an erasure journal."""
-    def __init__(self, output):
+    def __init__(self, output, action="poweroff"):
         import uuid
         import diagnostic_journal as diag
         metadata = diag.environment(live=True)
         metadata["journal_kind"] = "manual_shutdown"
+        metadata["power_action"] = action
         self.journal = diag.Journal(
             output, str(uuid.uuid4()),
-            {"model": "Arrêt manuel", "serial": "Sans objet"},
+            {"model": "Redémarrage manuel" if action == "reboot" else "Arrêt manuel", "serial": "Sans objet"},
             metadata, live=True,
         )
         self.error = ""

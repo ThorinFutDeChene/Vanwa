@@ -14,11 +14,11 @@ lost, gone or departed.
 
 ## Project status
 
-Manager: 0.1.0-dev9 (development candidate)
+Manager: 0.1.0-dev10 (development candidate)
 
-Published Eraser ISO: 0.1.0-dev8
+Eraser ISO candidate: 0.1.0-dev10 (previous published ISO DEV8)
 
-Development checkpoint: P08.5
+Development checkpoint: P08.6
 
 WARNING: Development version.
 Physical HDD integration is present; hardware qualification remains required.
