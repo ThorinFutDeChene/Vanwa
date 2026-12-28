@@ -22,6 +22,14 @@ DISCLAIMER = (
 )
 
 
+def document_disclaimer(doc):
+    if doc["simulation"]:
+        return DISCLAIMER
+    if not doc["physical_verified"]:
+        return "RAPPORT D’INTERVENTION NON CERTIFIÉ — EFFACEMENT PHYSIQUE NON ATTESTÉ"
+    return "RAPPORT PHYSIQUE — capacité adressable uniquement"
+
+
 def display_value(value):
     if value is None or value == "":
         return "Non renseigné"
@@ -61,6 +69,7 @@ def result_color(result):
         "ÉCHEC": RED,
         "ANNULATION": ORANGE,
         "INDÉTERMINÉ": ORANGE,
+        "BLOQUÉ": ORANGE,
     }.get(result, FG)
 
 
@@ -127,7 +136,7 @@ def build_sections(report):
             "Opération",
             (
                 (
-                    "Méthode simulée" if report["simulation"] else "Méthode physique",
+                    "Méthode envisagée" if "physical_attempt" in report else "Méthode simulée" if report["simulation"] else "Méthode physique",
                     operation["method"],
                 ),
                 ("Début", format_date(operation["started_at"])),
@@ -150,6 +159,18 @@ def build_sections(report):
             ),
         ),
     ))
+
+    if "physical_attempt" in report:
+        attempt = report["physical_attempt"]
+        sections.append((
+            "Rapport d’intervention — NON CERTIFIÉ",
+            (
+                ("État", "Effacement non démarré" if attempt["status"] == "not_started" else "Exécution non confirmée"),
+                ("Code de cause", attempt["code"]),
+                ("Phase", attempt["phase"]),
+                ("Journal de diagnostic", attempt["journal_id"]),
+            ),
+        ))
 
     if report["schema_version"] >= 2:
         labels = (
@@ -207,7 +228,7 @@ def show_report(parent, report):
 
     tk.Label(
         header,
-        text=DISCLAIMER if report["simulation"] else "RAPPORT PHYSIQUE — capacité adressable uniquement",
+        text=document_disclaimer(report),
         font=("DejaVu Sans", 10, "bold"),
         fg=ORANGE,
         bg=BG,

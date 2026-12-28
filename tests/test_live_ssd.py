@@ -115,6 +115,8 @@ class ProtocolTests(unittest.TestCase):
             self.emit.call_args.args[0]["type"],
             "result",
         )
+        self.assertEqual(sum(call.args[0]["type"] == "result"
+                             for call in self.emit.call_args_list), 1)
 
     def test_cancel_before_execution(self):
         self.run_session(

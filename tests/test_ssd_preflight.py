@@ -17,6 +17,7 @@ import ssd_preflight as preflight
 
 from core import Disk
 from ata import ATACapabilities
+from ssd_preflight_error import SSDPreflightBlocked
 from nvme_caps import parse_controller
 from nvme_scope import NVMeScope
 from nvme_evidence import NVMeEvidence
@@ -214,8 +215,9 @@ class SSDPreflightTests(unittest.TestCase):
             self.caps, frozen=True
         )
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(SSDPreflightBlocked) as cm:
             self.inspect()
+        self.assertEqual(cm.exception.code, "ATA_FROZEN")
 
         self.closed.assert_called_once_with(42)
 

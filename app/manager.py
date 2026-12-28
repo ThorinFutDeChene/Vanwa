@@ -15,11 +15,12 @@ from xml.sax.saxutils import escape
 from report_index import build_index
 from report_storage import load_report
 from recap_storage import load_recap
-from report_detail import build_sections
+from report_detail import build_sections, document_disclaimer
 from recap_detail import build_recap_sections
 from signature_storage import list_signatures, load_signature
-from diagnostic_view import show_diagnostics
+from diagnostic_view import show_diagnostics, export_file
 from update_view import UpdatePanel
+from export_destination import downloads_directory
 
 def portable_root():
     # Frozen executables must use their actual location, not the extraction directory.
@@ -37,51 +38,6 @@ def portable_root():
     if location.name.casefold() in ('app', 'manager', 'vanwa-manager'):
         return location.parent
     return location
-
-
-def documents_directory():
-    """Resolve the user's configured Documents folder without creating it."""
-    import subprocess
-    candidate = None
-    if os.name == 'nt':
-        try:
-            import ctypes
-            from ctypes import wintypes
-            import uuid
-            folder_id = (ctypes.c_ubyte * 16).from_buffer_copy(
-                uuid.UUID('FDD39AD0-238F-46AF-ADB4-6C85480369C7').bytes_le)
-            result = ctypes.c_void_p()
-            shell = ctypes.windll.shell32
-            get_folder = shell.SHGetKnownFolderPath
-            get_folder.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
-                                   ctypes.POINTER(ctypes.c_void_p)]
-            get_folder.restype = ctypes.c_long
-            free = ctypes.windll.ole32.CoTaskMemFree
-            free.argtypes = [ctypes.c_void_p]
-            free.restype = None
-            try:
-                if get_folder(ctypes.byref(folder_id), 0x4000, None, ctypes.byref(result)) == 0 and result.value:
-                    candidate = Path(ctypes.wstring_at(result.value))
-            finally:
-                if result.value:
-                    free(result)
-        except (OSError, AttributeError, ValueError):
-            pass
-    else:
-        try:
-            value = subprocess.check_output(['xdg-user-dir', 'DOCUMENTS'],
-                                            text=True, timeout=3).strip()
-            if value and Path(value).is_absolute():
-                candidate = Path(value)
-        except (OSError, subprocess.SubprocessError, UnicodeError):
-            pass
-    for folder in (candidate, Path.home() / 'Documents', Path.home()):
-        try:
-            if folder is not None and folder.is_dir():
-                return folder
-        except OSError:
-            pass
-    return Path.home()
 
 
 CONFIG = portable_root() / 'configuration' / 'entreprise.json'
@@ -118,7 +74,7 @@ def export_pdf(path, destination, company, root):
     for key in FIELDS[1:-1]:
         if company.get(key): line(company[key])
     line('Rapport technique Vanwa', 'Title')
-    line('SIMULATION - aucun effacement physique attesté' if doc['simulation'] else 'Rapport physique - voir résultat et périmètre de vérification', 'Heading2')
+    line(document_disclaimer(doc), 'Heading2')
     for title, rows in sections:
         line(title, 'Heading2')
         for label, value in rows:
@@ -268,15 +224,28 @@ def main():
                 messagebox.showerror('Entreprise', str(exc), parent=dialog)
         ttk.Button(dialog, text='Enregistrer', command=save).grid(row=8, column=1, sticky='e', padx=12, pady=12)
         ttk.Button(dialog, text='Annuler', command=dialog.destroy).grid(row=8, column=0, padx=12, pady=12)
-    def export():
-        folder = filedialog.askdirectory(parent=window, initialdir=str(documents_directory()), mustexist=True)
-        if not folder: return
+    def export(as_pdf=True):
+        if not tree.selection():
+            return
         try:
+            folder = filedialog.askdirectory(parent=window, initialdir=str(downloads_directory()), mustexist=True)
+            if not folder:
+                return
             for key in tree.selection():
-                path = paths[key]; dest = Path(folder)/(path.stem+'.pdf')
-                if dest.exists(): raise FileExistsError(str(dest))
-                export_pdf(path,dest,company,root)
-        except Exception as exc: messagebox.showerror('Export',str(exc))
+                path = paths[key]
+                if not as_pdf:
+                    export_file(path, Path(folder)/path.name)
+                    continue
+                dest = Path(folder)/(path.stem+'.pdf')
+                if dest.exists() or dest.is_symlink():
+                    raise FileExistsError(str(dest))
+                # Generate separately, then copy with exclusive creation.
+                with tempfile.TemporaryDirectory(prefix='vanwa-pdf-') as tmp:
+                    staged = Path(tmp)/'report.pdf'
+                    export_pdf(path,staged,company,root)
+                    export_file(staged,dest)
+        except Exception as exc:
+            messagebox.showerror('Export',str(exc),parent=window)
     def view():
         from report_detail import show_report
         from recap_detail import show_recap
@@ -285,7 +254,7 @@ def main():
             if path.name.startswith('VANWA-RECAP-'): show_recap(window,root,path)
             else: show_report(window,load_report(path))
     buttons=ttk.Frame(window, padding=10); buttons.pack(fill='x')
-    for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export),('Diagnostics IA',lambda: show_diagnostics(window, portable_root()))]: ttk.Button(buttons,text=label,command=action).pack(side='left')
+    for label, action in [('Actualiser',refresh),('Entreprise',settings),('Consulter',view),('Exporter PDF',export),('Exporter JSON',lambda: export(False)),('Diagnostics IA',lambda: show_diagnostics(window, portable_root()))]: ttk.Button(buttons,text=label,command=action).pack(side='left')
     status=tk.StringVar(); ttk.Label(window,textvariable=status).pack(fill='x')
     updates = UpdatePanel(window, portable_root())
     ttk.Button(buttons,text='Mises à jour',command=updates.show).pack(side='left')
@@ -339,7 +308,7 @@ def qualification(gui=False):
         # Test the new unclassified role through the relocated Manager as well.
         from recap_schema import create_recap, serialize_recap
         from recap_storage import recap_relative_path
-        from report_detail import build_sections
+        from report_detail import build_sections, document_disclaimer
         host = {'Marque': 'Recette fictive', 'Modèle': 'PC de recette', 'N° de série': 'HOST-QUALIFICATION'}
         reports = []
         supports = []
@@ -370,8 +339,8 @@ def qualification(gui=False):
             export_pdf(path, out, {'nom': 'Entreprise de recette'}, root)
             if not out.read_bytes().startswith(b'%PDF-') or path.read_bytes() != before:
                 raise RuntimeError('Export de traçabilité incorrect')
-        if not documents_directory().is_dir():
-            raise RuntimeError('Dossier Documents indisponible')
+        if not downloads_directory().is_dir():
+            raise RuntimeError('Dossier Téléchargements indisponible')
         if gui:
             window = tk.Tk()
             try:
@@ -386,7 +355,10 @@ def qualification(gui=False):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--self-test']:
+    if sys.argv[1:] == ['--version']:
+        from identity import VERSION
+        print(VERSION)
+    elif sys.argv[1:] == ['--self-test']:
         self_test()
     elif sys.argv[1:] in (['--qualification'], ['--qualification-gui']):
         qualification(sys.argv[1] == '--qualification-gui')

@@ -16,18 +16,33 @@ def qualify(payload, work, gui=False):
         moved = folder / 'Vanwa portable avec espaces'
         shutil.copytree(payload, moved, ignore=shutil.ignore_patterns('certificat', 'configuration'))
         (moved / 'certificat').mkdir()
+        shutil.copy2(moved / 'Manager/Vanwa-Manager.py', moved / 'Vanwa-Manager.py')
+        # Prove interpretation works even without executable permission (FAT/noexec analogue).
+        if os.name != 'nt':
+            (moved/'Vanwa-Manager.py').chmod(0o600)
         env = os.environ.copy()
         env.update(PYTHONHOME=str(folder / 'absent'), PYTHONPATH=str(folder / 'absent'),
                    PYTHONNOUSERSITE='1', PIP_NO_INDEX='1')
         if os.name == 'nt':
             env['PATH'] = str(Path(env['SYSTEMROOT']) / 'System32')
             launcher = [env['COMSPEC'], '/d', '/c', str(moved / 'Vanwa-Manager-Windows.cmd')]
+            python_launcher = [str(moved/'Runtime/Windows/python.exe'),'-B',str(moved/'Vanwa-Manager.py')]
         else:
             env.pop('PYTHONHOME')
             env.pop('PYTHONPATH')
+            # La recette ne dépend pas des droits du HOME du runner (sandbox CI).
+            # Simuler un poste hôte distinct de la clé avec un XDG Downloads redirigé.
+            home = folder/'Home hôte'; downloads = home/'Fichiers reçus'
+            downloads.mkdir(parents=True)
+            config=home/'.config'; config.mkdir()
+            (config/'user-dirs.dirs').write_text('XDG_DOWNLOAD_DIR="$HOME/Fichiers reçus"\n',encoding='utf-8')
+            env.pop('XDG_DOWNLOAD_DIR',None)
+            env.update(HOME=str(home),XDG_CONFIG_HOME=str(config))
             launcher = ['sh', str(moved / 'Vanwa-Manager-Linux.sh')]
+            python_launcher = [sys.executable,'-B',str(moved/'Vanwa-Manager.py')]
         args = ['--qualification-gui' if gui else '--qualification']
         subprocess.run(launcher + args, cwd=folder, env=env, check=True, timeout=120)
+        subprocess.run(python_launcher + args, cwd=folder, env=env, check=True, timeout=120)
     print('VANWA_PORTABLE_RELOCATION_OK=1')
 
 

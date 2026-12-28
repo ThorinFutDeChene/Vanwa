@@ -1,8 +1,8 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev5 (development candidate)
-Checkpoint: P08.1
+Version: 0.1.0-dev6 (development candidate)
+Checkpoint: P08.2
 
 ## Architecture
 
@@ -208,7 +208,18 @@ sur la clé. Aucun succès d'effacement réel n'est déduit des tests logiciels.
 
 ### P08.1 — Contrôle des mises à jour du support natif
 
-Candidat DEV5 : voir `docs/P08.1-mises-a-jour.md`. Contrôle non bloquant,
+DEV5 publiée le 27 décembre 2026 (préversion) : voir `docs/P08.1-mises-a-jour.md`. Contrôle non bloquant,
 ISO et Manager indépendants, téléchargement vérifié, activation d'un Manager
 versionné, application native Linux séparée avec sauvegarde. Recette Windows,
 FAT32 et mise à jour matérielle réelle restent à réaliser.
+
+
+### P08.2 — Reprise DEV6 après retour terrain HP
+
+Base exacte publiée `v0.1.0-dev5` (5e86ac2dbe8cbf6d46ce5f92f645eba8a32ee296).
+Le démarrage UEFI et le journal transféré sont observés. SSD ATA gelé,
+précontrôle interrompu avant écriture ; pas de certificat de réussite.
+Voir docs/P08.2-ATA-preflight.md et docs/P08.2-reprise.md.
+Les corrections et les tests non destructifs ne valent pas recette matérielle.
+Conserver la clé fonctionnelle et les rapports ; tester la mise à niveau DEV5
+vers la prochaine DEV sans formatage et sans modifier de tag publié.

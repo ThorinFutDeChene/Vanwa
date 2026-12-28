@@ -97,12 +97,17 @@ def record_operation(
     storage_guard=None,
     physical_metrics=None,
     native_metrics=None,
+    physical_attempt=None,
+    attempted_method=None,
 ):
     """Preserve technical results independently of export."""
 
     from native_report import NATIVE_STATES
+    from report_schema import ATTEMPT_RESULTS
 
-    if native_metrics is not None:
+    if physical_attempt is not None:
+        allowed = ATTEMPT_RESULTS
+    elif native_metrics is not None:
         allowed = set(NATIVE_STATES.values())
     elif physical_metrics is not None:
         allowed = {"SUCCÈS", "ÉCHEC", "ANNULATION"}
@@ -117,13 +122,17 @@ def record_operation(
 
     decision = recipe_decision(disk)
 
-    if native_metrics is None and not decision.allowed:
+    if physical_attempt is None and native_metrics is None and not decision.allowed:
         raise ValueError("Support non admissible")
 
     if decision.simulation_only is not True:
         raise PermissionError("Operation physique interdite")
 
-    if native_metrics is not None:
+    if physical_attempt is not None:
+        if not isinstance(attempted_method, str) or not attempted_method.strip():
+            raise ValueError("Methode envisagee absente")
+        method = attempted_method
+    elif native_metrics is not None:
         method = native_metrics["method"]
     elif physical_metrics is not None:
         method = "Ecrasement integral + lecture de controle"
@@ -159,6 +168,8 @@ def record_operation(
             physical_metrics=physical_metrics,
             **({"native_metrics": native_metrics}
                if native_metrics is not None else {}),
+            **({"physical_attempt": physical_attempt}
+               if physical_attempt is not None else {}),
         )
 
         payload = serialize_report(report).encode("utf-8")

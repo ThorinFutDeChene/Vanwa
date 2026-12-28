@@ -2,6 +2,11 @@
 # Non-destructive: mount only a unique labelled USB data partition.
 set -euo pipefail
 grep -qw 'boot=live' /proc/cmdline || exit 1
+# Collect only fixed restricted SMBIOS fields via the existing root service.
+# Failure is diagnosed by the UI/journal, not a reason to remount or write disks.
+if ! /usr/bin/python3 -I /opt/vanwa/host_identity.py --capture-live; then
+  echo 'Identite DMI privilegiee indisponible' >&2
+fi
 mapfile -t devices < <(lsblk -nrpo PATH,LABEL | awk '$2=="VANWA_DATA" || $2=="TDE_DATA" {print $1}')
 [[ ${#devices[@]} == 1 ]] || { echo 'Partition VANWA_DATA/TDE_DATA absente ou ambiguë'; exit 1; }
 dev="${devices[0]}"

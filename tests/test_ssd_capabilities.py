@@ -17,6 +17,7 @@ Security:
         not enabled
         not locked
         not frozen
+        not expired: security count
         supported: enhanced erase
 """
 

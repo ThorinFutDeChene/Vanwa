@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.1.0-dev5 — P08.1 (candidate, not yet published)
+## 0.1.0-dev6 — P08.2 (candidate; publication gated by qualification)
+
+- DEV5 confirmed published; field results on HP show a frozen SATA SSD preflight refusal, no physical erasure.
+- Preserve fail-closed native security checks and explain refusals; distinguish failed interventions from erasure certificates.
+- Manual shutdown and portable Manager usability corrections under qualification.
+- Live restricted DMI snapshot (fixed fields only) and diagnostic severity corrections; retained journals preserved.
+- Physical boot, manual shutdown, actual native erasure, versioned updates and Windows removable-media acceptance remain separately gated.
+
+## 0.1.0-dev5 — P08.1 (published development prerelease, 2026-12-27)
 
 - Nonblocking public release checks at Manager startup, separate ISO/Manager versions.
 - Verified USB-local downloads and versioned Manager activation; original payload and user data remain untouched.

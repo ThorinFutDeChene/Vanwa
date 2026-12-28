@@ -21,6 +21,9 @@ from native_report import (
 
 SCHEMA_VERSION = 2
 UNCLASSIFIED_SCHEMA_VERSION = 3
+ATTEMPT_SCHEMA_VERSION = 4
+ATTEMPT_RESULTS = frozenset({"BLOQUÉ", "ANNULATION", "INDÉTERMINÉ"})
+ATTEMPT_KEY = "physical_attempt"
 
 # Physical measurements are never inferred from simulated progress.
 TECHNICAL_FIELDS = (
@@ -124,6 +127,7 @@ def create_report(
     virtual_metrics=None,
     physical_metrics=None,
     native_metrics=None,
+    physical_attempt=None,
 ):
     if primary is not None and type(primary) is not bool:
         raise ValueError("Identification système invalide")
@@ -204,6 +208,15 @@ def create_report(
             report["technical_metrics"], native
         )
 
+    if physical_attempt is not None:
+        if any(x is not None for x in (physical_metrics, native_metrics, virtual_metrics)):
+            raise ValueError("Mesures physiques et tentative sans mesures incompatibles")
+        report["schema_version"] = ATTEMPT_SCHEMA_VERSION
+        report["simulation"] = False
+        report["physical_verified"] = False
+        report[ATTEMPT_KEY] = dict(physical_attempt)
+        report["technical_metrics"] = attempt_metrics(report["technical_metrics"])
+
     validate_report(report)
     return report
 
@@ -215,7 +228,7 @@ def validate_report(report):
     try:
         if (
             type(report["schema_version"]) is not int
-            or report["schema_version"] not in (1, SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION)
+            or report["schema_version"] not in (1, SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION, ATTEMPT_SCHEMA_VERSION)
         ):
             raise ValueError("Version de schéma incompatible")
 
@@ -228,6 +241,12 @@ def validate_report(report):
         if type(report["physical_verified"]) is not bool:
             raise ValueError("Verification invalide")
 
+        attempt = report["schema_version"] == ATTEMPT_SCHEMA_VERSION
+        if attempt != (ATTEMPT_KEY in report):
+            raise ValueError("Tentative physique hors schéma")
+        if attempt and report["simulation"]:
+            raise ValueError("Tentative physique non simulée obligatoire")
+
         if report["simulation"]:
             if report["physical_verified"]:
                 raise ValueError("Verification physique interdite")
@@ -236,7 +255,7 @@ def validate_report(report):
                 or "native_ssd_metrics" in report
             ):
                 raise ValueError("Mesures physiques hors contexte")
-        elif report["schema_version"] not in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION):
+        elif report["schema_version"] not in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION, ATTEMPT_SCHEMA_VERSION):
             raise ValueError("Rapport physique incompatible")
 
         ident = report["report_id"]
@@ -288,7 +307,7 @@ def validate_report(report):
 
         primary = support["system_disk"]
 
-        unclassified = report["schema_version"] == UNCLASSIFIED_SCHEMA_VERSION
+        unclassified = report["schema_version"] == UNCLASSIFIED_SCHEMA_VERSION or (attempt and primary is None)
         if (unclassified and primary is not None) or (not unclassified and type(primary) is not bool):
             raise ValueError("Identification système invalide")
 
@@ -313,7 +332,7 @@ def validate_report(report):
         operation = report["operation"]
 
         allowed_results = (
-            RESULTS if report["simulation"]
+            ATTEMPT_RESULTS if attempt else RESULTS if report["simulation"]
             else set(STATES.values()) | set(NATIVE_STATES.values())
         )
         if operation["result"] not in allowed_results:
@@ -346,7 +365,9 @@ def validate_report(report):
         ):
             raise ValueError("Durée incohérente")
 
-        if report["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION):
+        if attempt:
+            validate_attempt_report(report)
+        elif report["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION):
             if report["simulation"]:
                 validate_metrics(report["technical_metrics"], support)
             else:
@@ -378,6 +399,52 @@ def validate_report(report):
         raise ValueError("Structure de rapport invalide") from exc
 
     return report
+
+
+
+def attempt_metrics(base):
+    """No fabricated readings when physical execution has no validated result."""
+    metrics = {key: {"status": "unavailable", "value": None} for key in TECHNICAL_FIELDS}
+    metrics["system_uuid"] = dict(base["system_uuid"])
+    return metrics
+
+
+def validate_attempt_report(report):
+    """Validate a factual intervention record, never a successful certificate."""
+    support = report["support"]
+    operation = report["operation"]
+    attempt = report[ATTEMPT_KEY]
+    if not isinstance(attempt, dict) or set(attempt) != {"status", "code", "phase", "journal_id"}:
+        raise ValueError("Tentative physique incomplète")
+    if report["physical_verified"] is not False or report.get("simulation", False):
+        raise ValueError("Tentative sans résultat jamais certifiable")
+    if any(field in report for field in ("physical_hdd_metrics", "native_ssd_metrics", "virtual_hdd_metrics")):
+        raise ValueError("Mesures incompatibles avec une tentative sans résultat")
+    status = attempt["status"]
+    result = operation["result"]
+    phase = attempt["phase"]
+    if status == "not_started":
+        if result not in ("BLOQUÉ", "ANNULATION") or phase != "preflight":
+            raise ValueError("Blocage avant démarrage incohérent")
+    elif status == "unconfirmed":
+        if result not in ("INDÉTERMINÉ", "ANNULATION") or phase != "execution":
+            raise ValueError("Résultat physique non confirmé incohérent")
+    else:
+        raise ValueError("État de tentative physique invalide")
+    if not isinstance(attempt["code"], str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", attempt["code"]):
+        raise ValueError("Code de cause invalide")
+    journal = attempt["journal_id"]
+    if not isinstance(journal, str) or not re.fullmatch(r"VANWA-DIAG-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[.]jsonl", journal):
+        raise ValueError("Identifiant de journal invalide")
+    metrics = report["technical_metrics"]
+    if not isinstance(metrics, dict) or set(metrics) != set(TECHNICAL_FIELDS):
+        raise ValueError("Métriques indisponibles incomplètes")
+    if metrics != attempt_metrics(metrics):
+        raise ValueError("Mesures physiques non attestées")
+    from types import SimpleNamespace
+    base = simulation_metrics(SimpleNamespace(size=support["capacity_bytes"]), support["system_disk"])
+    base["system_uuid"] = metrics["system_uuid"]
+    validate_metrics(base, support)
 
 
 def physical_hdd_metrics(base, data):

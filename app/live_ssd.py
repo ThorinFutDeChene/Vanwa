@@ -14,6 +14,7 @@ from core import Disk, fixtures, live_environment
 from execution_guard import authorize_probe
 from storage_guard import StorageGuard
 from ssd_preflight import inspect_exclusive
+from ssd_preflight_error import SSDPreflightBlocked
 from ata_physical import prepare_operation as prepare_ata
 from nvme_backend import prepare_operation as prepare_nvme
 from ata_recovery import ATARecoveryStore
@@ -94,7 +95,19 @@ def run_session(
     smart_snapshot(disk, "before")
     guard.check()
 
-    plan = planner(disk, request["method"])
+    try:
+        plan = planner(disk, request["method"])
+    except SSDPreflightBlocked as exc:
+        # This is the only point that may describe "not started":
+        # no token/plan has been sent and no execution is possible.
+        wire("ssd.worker.exception", "ERROR", exception=exception_data(exc))
+        emit({
+            "type": "error",
+            "error": "SSDPreflightBlocked",
+            "blocked": exc.public(),
+            "diagnostic": exception_data(exc, include_message=False),
+        })
+        return 1
 
     token = secrets.token_hex(32)
 
@@ -176,11 +189,6 @@ def run_session(
     smart_snapshot(disk, "after")
     guard.check()
 
-    emit({
-        "type": "result",
-        "result": result.to_dict(),
-    })
-
 
 def main():
     from diagnostic_journal import (
@@ -214,12 +222,11 @@ def main():
         wire("live.sleep_policy.worker_confirmed")
 
         guard = StorageGuard.capture(CERTIFICATE_ROOT)
-        run_session(
+        return run_session(
             sys.stdin,
             emit,
             guard=guard,
-        )
-        return 0
+        ) or 0
 
     except Exception as exc:
         wire("ssd.worker.exception", "ERROR", exception=exception_data(exc))

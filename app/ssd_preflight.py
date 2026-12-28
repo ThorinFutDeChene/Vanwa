@@ -13,6 +13,7 @@ from core import fixtures, live_environment
 from execution_guard import authorize_probe
 from ssd_capabilities import probe_capabilities
 from nvme_evidence import collect_evidence
+from ssd_preflight_error import classify
 
 BLKGETSIZE64 = 0x80081272
 BLKSSZGET = 0x1268
@@ -154,9 +155,7 @@ def inspect_exclusive(disk, *, expose_fd=False):
             scope = None
 
         if capabilities.blockers:
-            raise PermissionError(
-                "; ".join(capabilities.blockers)
-            )
+            raise classify(capabilities, disk.kind)
 
         authorize_probe(disk)
         verify_path(fd, disk)

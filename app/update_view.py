@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from identity import VERSION
 from update_service import MARKER, _regular, check_updates, download_asset, iso_state
-from portable_update import activate
+from portable_update import activate, install_root_launcher
 
 class UpdatePanel:
     def __init__(self,window,root):
@@ -48,6 +48,9 @@ class UpdatePanel:
             self.current,self.available=result
             self.state.set(f'Mises à jour : {len(self.available)} disponible(s)' if self.available
                            else 'Mises à jour : aucune version qualifiée détectée')
+        elif kind=='launcher':
+            self.state.set('Lanceur Python prêt : ouvrir Vanwa-Manager.py à la racine de la clé.')
+            messagebox.showinfo('Lanceur Python', f'Lanceur disponible : {result}\nOuvrir avec Python. Sous Windows sans Python, conserver le lanceur Windows de secours.',parent=self.dialog or self.window)
         else:
             component,path=result;self.completed[component]=self.available[component].version
             if component=='manager':
@@ -97,8 +100,21 @@ class UpdatePanel:
             else:
                 ttk.Label(frame,text='Aucune version complète plus récente disponible.').pack(anchor='w',pady=(0,8))
         ttk.Label(frame,text='Aucun effacement ni formatage automatique. Les rapports et les journaux ne sont pas transmis.',wraplength=500).pack(anchor='w',pady=6)
+        if not (self.root/'Vanwa-Manager.py').exists():
+            ttk.Button(frame,text='Créer le lanceur Python sur la clé',command=self.create_launcher,
+                       state='disabled' if self.busy else 'normal').pack(anchor='w',pady=6)
         ttk.Button(frame,text='Vérifier maintenant',command=self.start_check,
                    state='disabled' if self.busy else 'normal').pack(anchor='w')
+    def create_launcher(self):
+        if self.busy:
+            return
+        if not messagebox.askyesno('Lanceur Python',
+                'Créer Vanwa-Manager.py à la racine de cette clé à partir de la version vérifiée ? Les lanceurs de secours restent en place.',
+                parent=self.dialog or self.window, default='no'):
+            return
+        self.state.set('Vérification du lanceur Python…')
+        self._background('launcher',lambda:install_root_launcher(self.root,Path(__file__).resolve().parent.parent))
+        self._draw()
     def prepare(self,component):
         if self.busy or component not in self.available:
             return

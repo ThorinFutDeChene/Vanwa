@@ -211,3 +211,71 @@ def activate(candidate, archive, root, current_version, *, guard=usb_identity, s
                 shutil.rmtree(stage)
                 _fsync_dir(manager)
     return target
+
+ROOT_LAUNCHER = 'Vanwa-Manager.py'
+LAUNCHER_MEMBER = 'Manager/' + ROOT_LAUNCHER
+
+
+def install_root_launcher(root, running_payload, *, guard=usb_identity):
+    """Explicit DEV5→DEV6 bootstrap migration; never replace the base launcher.
+
+    DEV5's ZIP validator does not allow a new root path. The current Manager
+    must have been activated through its normal verified versioned archive.
+    Read the new launcher from that archive and compare the extracted copy,
+    before publishing a single new file at the USB root.
+    """
+    root = Path(root).resolve(strict=True)
+    identity = guard(root)
+    initial = root.stat()
+    def check():
+        current = root.stat()
+        if (current.st_dev, current.st_ino) != (initial.st_dev, initial.st_ino) or guard(root) != identity:
+            raise RuntimeError('Support Vanwa change, arret')
+    running_payload = Path(running_payload).resolve(strict=True)
+    active = active_payload(root)
+    if active is None or running_payload != active:
+        raise ValueError('Relancer le Manager mis a jour avant de creer le lanceur.')
+    check()
+    meta = json.loads(_state_file(root).read_bytes())
+    version_key(meta['version'])
+    archive = root/STATE/'downloads'/asset_name(meta['version'], 'manager')
+    if (not _directory(archive.parent) or not _regular(archive)
+            or not re.fullmatch(r'[0-9a-f]{64}', meta['archive_sha256'])
+            or file_digest(archive) != meta['archive_sha256']):
+        raise ValueError('Archive de mise a jour verifiee introuvable.')
+    source = active/LAUNCHER_MEMBER
+    with zipfile.ZipFile(archive) as z:
+        names = {path.as_posix(): info for info,path in _zip_entries(z)}
+        member = names.get(LAUNCHER_MEMBER)
+        if member is None or member.is_dir() or not 1 <= member.file_size <= 64*1024:
+            raise ValueError('Lanceur Python absent ou invalide dans cette version.')
+        data = z.read(member)
+    if (not _regular(source) or source.parent.is_symlink() or source.stat().st_size != len(data)
+            or source.read_bytes() != data):
+        raise ValueError('Lanceur Python extrait non conforme.')
+    check()
+    target = root/ROOT_LAUNCHER
+    matches = [p for p in root.iterdir() if p.name.casefold() == ROOT_LAUNCHER.casefold()]
+    if matches:
+        if len(matches) == 1 and matches[0].name == ROOT_LAUNCHER and _regular(target) and target.stat().st_size == len(data) and target.read_bytes() == data:
+            return target
+        raise FileExistsError('Un lanceur Python existe deja ; aucun ecrasement.')
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root, prefix='.vanwa-launcher-', delete=False) as out:
+            tmp = Path(out.name)
+            out.write(data); out.flush(); os.fsync(out.fileno())
+        check()
+        if active_payload(root) != active or json.loads(_state_file(root).read_bytes()) != meta:
+            raise RuntimeError('Version active changee ; relancer le Manager.')
+        _rename_new(tmp, target)
+        _fsync_dir(root)
+        check()
+        if not _regular(target) or target.read_bytes() != data:
+            raise OSError('Relecture du lanceur Python incorrecte.')
+        return target
+    finally:
+        if tmp is not None:
+            check()
+            if tmp.exists():
+                tmp.unlink()

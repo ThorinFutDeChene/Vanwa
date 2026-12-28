@@ -18,7 +18,9 @@ def read(path):
     except OSError: return ""
 def pc_info():
     base = Path("/sys/class/dmi/id")
-    return {k: clean(read(base / f)) for k, f in
+    from host_identity import read_live_snapshot
+    fallback = read_live_snapshot().get('values', {})
+    return {k: clean(read(base / f) or fallback.get(f)) for k, f in
             {"Marque":"sys_vendor", "Modèle":"product_name", "N° de série":"product_serial", "UUID système":"product_uuid"}.items()}
 
 @dataclass(frozen=True)

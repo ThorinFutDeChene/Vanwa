@@ -216,6 +216,7 @@ def supervise_security(
 
         if (
             not caps.security_known
+            or caps.security_count_expired is True
             or not caps.security_enabled
             or caps.locked
             or caps.frozen
@@ -246,6 +247,7 @@ def supervise_security(
 
         if (
             not caps.security_known
+            or caps.security_count_expired is True
             or caps.security_enabled
             or caps.locked
         ):

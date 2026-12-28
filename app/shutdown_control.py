@@ -41,8 +41,8 @@ def live_authorized(requested, application, output):
         return False
 
 
-def shutdown_message(records, summary_failed=False):
-    if not records:
+def shutdown_message(records, summary_failed=False, *, terminal=False, unresolved=0):
+    if not records and not terminal:
         raise ValueError("Aucune intervention terminee")
 
     missing = sum(
@@ -51,7 +51,7 @@ def shutdown_message(records, summary_failed=False):
     )
 
     anomalies = sum(
-        outcome.technical_result != "SIMULATION"
+        outcome.technical_result not in ("SIMULATION", "SUCCÈS")
         for _, outcome in records
     )
 
@@ -62,6 +62,11 @@ def shutdown_message(records, summary_failed=False):
             f"{anomalies} support(s) avec anomalie "
             "ou annulation."
         )
+
+    if unresolved:
+        lines.append(f"{unresolved} support(s) sans résultat confirmé.")
+    if unresolved or any(outcome.technical_result in ("INDÉTERMINÉ", "ANNULATION") for _, outcome in records):
+        lines.append("Une opération firmware peut encore être active. Vérifier son état avant extinction.")
 
     if missing:
         lines.append(
@@ -92,8 +97,10 @@ def request_poweroff(
     application,
     output,
     runner=None,
+    terminal=False,
+    audit=None,
 ):
-    if running or not records:
+    if running or (not records and not terminal):
         raise RuntimeError(
             "Extinction interdite avant la fin "
             "de l'intervention"
@@ -130,6 +137,11 @@ def request_poweroff(
             "Partition Live devenue indisponible"
         )
 
+    # Before systemctl can terminate this process, durably record the exact
+    # non-forced request. The final completion cannot be claimed after exit.
+    if audit is not None:
+        audit.emit("shutdown.request", confirmed=True)
+
     runner(
         ["/usr/bin/systemctl", "poweroff"],
         check=True,
@@ -139,3 +151,34 @@ def request_poweroff(
     )
 
     return "REQUESTED"
+
+
+
+class ShutdownAudit:
+    """Independent retained diagnostic, not appended to an erasure journal."""
+    def __init__(self, output):
+        import uuid
+        import diagnostic_journal as diag
+        metadata = diag.environment(live=True)
+        metadata["journal_kind"] = "manual_shutdown"
+        self.journal = diag.Journal(
+            output, str(uuid.uuid4()),
+            {"model": "Arrêt manuel", "serial": "Sans objet"},
+            metadata, live=True,
+        )
+        self.error = ""
+
+    def emit(self, event, severity="INFO", **data):
+        try:
+            if not self.journal.emit(event, severity, **data):
+                self.error = self.journal.last_error or "Écriture du diagnostic impossible"
+        except Exception as exc:
+            self.error = str(exc)
+
+    def finish(self, status):
+        try:
+            if not self.journal.finish(False, status=status):
+                self.error = self.journal.last_error or "Finalisation du diagnostic impossible"
+        except Exception as exc:
+            self.error = str(exc)
+            self.journal.close()

@@ -40,7 +40,7 @@ class InterventionResult:
             paths.add(disk.path)
 
             if outcome.technical_result not in (
-                "SIMULATION", "SUCCÈS", "ÉCHEC", "ANNULATION"
+                "SIMULATION", "SUCCÈS", "ÉCHEC", "ANNULATION", "BLOQUÉ", "INDÉTERMINÉ"
             ):
                 raise ValueError("Résultat technique invalide")
 
@@ -96,7 +96,7 @@ class InterventionResult:
     @property
     def technical_failure(self):
         return sum(
-            outcome.technical_result == "ÉCHEC"
+            outcome.technical_result in ("ÉCHEC", "BLOQUÉ", "INDÉTERMINÉ")
             for _, outcome in self.records
         )
 

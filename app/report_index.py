@@ -31,6 +31,7 @@ class ReportEntry:
     engine_version: str
     simulation: bool
     processing_computer: dict | None = None
+    physical_attempt: dict | None = None
 
     @classmethod
     def from_report(cls, path, report):
@@ -63,6 +64,7 @@ class ReportEntry:
             engine_version=engine["version"],
             simulation=report["simulation"],
             processing_computer=report["computer"] if support["system_disk"] is None else None,
+            physical_attempt=report.get("physical_attempt"),
         )
 
 
@@ -81,6 +83,7 @@ class RecapSupport:
     exported: bool
     export_error: str
     report_id: str | None
+    physical_attempt: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,7 @@ class RecapEntry:
 
         supports = tuple(
             RecapSupport(**{
-                field: support[field]
+                field: support.get(field) if field == "physical_attempt" else support[field]
                 for field in RecapSupport.__dataclass_fields__
             })
             for support in recap["supports"]
@@ -390,6 +393,7 @@ def build_index(root):
                 "transport",
                 "system_disk",
                 "method",
+                "physical_attempt",
             )
 
             mismatches = [

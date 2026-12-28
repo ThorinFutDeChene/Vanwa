@@ -24,7 +24,7 @@ RED = "#F07878"
 ORANGE = "#E8A45C"
 
 TECHNOLOGIES = ("Toutes", "HDD", "SSD", "NVMe")
-RESULTS = ("Tous", "SIMULATION", "ÉCHEC", "ANNULATION")
+RESULTS = ("Tous", "SIMULATION", "SUCCÈS", "ÉCHEC", "ANNULATION", "BLOQUÉ", "INDÉTERMINÉ")
 
 RECAP_RESULTS = (
     "Tous",
@@ -134,7 +134,7 @@ def recap_values(entry):
         entry.total,
         capacity_text,
         format_duration(entry.duration_seconds),
-        "SIMULATION OK"
+        ("SIMULATION OK" if entry.simulation else "TRAITEMENT OK")
         if entry.successful_intervention
         else "ANOMALIES",
         f"{entry.exported}/{entry.total}",
@@ -165,6 +165,9 @@ def report_values(entry):
 def result_tag(result):
     return {
         "SIMULATION": "success",
+        "SUCCÈS": "success",
+        "BLOQUÉ": "failure",
+        "INDÉTERMINÉ": "failure",
         "ÉCHEC": "failure",
         "ANNULATION": "cancelled",
     }.get(result, "unknown")

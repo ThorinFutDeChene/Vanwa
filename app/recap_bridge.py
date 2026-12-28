@@ -21,6 +21,7 @@ def build_support(disk, outcome, primary):
                 for key in (
                     "physical_hdd_metrics",
                     "native_ssd_metrics",
+                    "physical_attempt",
                 )
                 if key in report
             }

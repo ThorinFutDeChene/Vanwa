@@ -41,6 +41,7 @@ class RecapHistoryTests(unittest.TestCase):
             technical_failure=0,
             cancelled=0,
             successful_intervention=True,
+            simulation=True,
             supports=(
                 SimpleNamespace(
                     manufacturer="Samsung",
@@ -91,6 +92,10 @@ class RecapHistoryTests(unittest.TestCase):
         self.assertEqual(
             recap_values(self.entry)[6], "SIMULATION OK"
         )
+
+    def test_physical_success_label(self):
+        self.entry.simulation = False
+        self.assertEqual(recap_values(self.entry)[6], "TRAITEMENT OK")
 
     def test_anomalies(self):
         self.entry.successful_intervention = False

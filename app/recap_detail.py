@@ -12,7 +12,7 @@ from report_index import build_index, RecapEntry, ReportEntry
 
 from report_detail import (
     BG, PANEL, FG, MUTED, COPPER, GREEN, RED, ORANGE,
-    DISCLAIMER,
+    DISCLAIMER, document_disclaimer,
     display_value,
     format_date,
     format_capacity,
@@ -185,7 +185,7 @@ def build_recap_sections(recap):
         ),
     ]
 
-    if recap["schema_version"] == 2:
+    if "computer" in recap:
         pc = recap["computer"]
         sections.append(("Ordinateur de traitement", (
             ("Marque", pc["Marque"]), ("Modèle", pc["Modèle"]),
@@ -210,9 +210,10 @@ def build_recap_sections(recap):
                     "Disque système",
                     system_disk_label(support["system_disk"]),
                 ),
-                ("Méthode physique" if "native_ssd_metrics" in support or "physical_hdd_metrics" in support else "Méthode simulée", support["method"]),
+                ("Méthode envisagée" if "physical_attempt" in support else "Méthode physique" if "native_ssd_metrics" in support or "physical_hdd_metrics" in support else "Méthode simulée", support["method"]),
                 ("Résultat technique", support["technical_result"]),
                 ("Détail du contrôle", support["technical_detail"]),
+                *((("Journal de diagnostic", support["physical_attempt"]["journal_id"]), ("Code de cause", support["physical_attempt"]["code"])) if "physical_attempt" in support else ()),
                 (
                     "Export JSON",
                     "Enregistré" if support["exported"] else "Échec",
@@ -269,7 +270,7 @@ def show_recap(parent, root, path):
 
     tk.Label(
         header,
-        text=DISCLAIMER if recap["simulation"] else "RAPPORT PHYSIQUE — capacité adressable uniquement",
+        text=document_disclaimer(recap),
         font=("DejaVu Sans", 10, "bold"),
         fg=ORANGE,
         bg=BG,

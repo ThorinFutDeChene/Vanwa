@@ -4,13 +4,15 @@ import json
 import re
 import uuid
 from report_schema import (validate_metrics, validate_physical_report,
-                           validate_processing_computer, processing_computer)
+                           validate_processing_computer, processing_computer, validate_attempt_report)
 
 from datetime import datetime
 from identity import ERASER_NAME, VERSION
 
 SCHEMA_VERSION = 1
 UNCLASSIFIED_SCHEMA_VERSION = 2
+ATTEMPT_SCHEMA_VERSION = 3
+ATTEMPT_UNCLASSIFIED_SCHEMA_VERSION = 4
 
 RESULTS = frozenset({
     "SIMULATION",
@@ -18,6 +20,7 @@ RESULTS = frozenset({
     "ÉCHEC",
     "ANNULATION",
     "INDÉTERMINÉ",
+    "BLOQUÉ",
 })
 
 REPORT_ID = re.compile(
@@ -48,6 +51,7 @@ def is_physical(support):
     return (
         "physical_hdd_metrics" in support
         or "native_ssd_metrics" in support
+        or "physical_attempt" in support
     )
 
 
@@ -62,7 +66,7 @@ def compute_counts(supports):
             for s in supports
         ),
         "technical_failure": sum(
-            s["technical_result"] in ("ÉCHEC", "INDÉTERMINÉ")
+            s["technical_result"] in ("ÉCHEC", "INDÉTERMINÉ", "BLOQUÉ")
             for s in supports
         ),
         "cancelled": sum(
@@ -98,8 +102,11 @@ def create_recap(
     if not unclassified and computer is not None:
         raise ValueError("Ordinateur hors récapitulatif non classé")
 
+    has_attempt = any("physical_attempt" in s for s in supports)
+    schema = ((ATTEMPT_UNCLASSIFIED_SCHEMA_VERSION if unclassified else ATTEMPT_SCHEMA_VERSION) if has_attempt
+              else UNCLASSIFIED_SCHEMA_VERSION if unclassified else SCHEMA_VERSION)
     recap = {
-        "schema_version": UNCLASSIFIED_SCHEMA_VERSION if unclassified else SCHEMA_VERSION,
+        "schema_version": schema,
         "document_type": "disk_erasure_recap",
         "recap_id": (
             f"VANWA-RECAP-{start:%Y%m%d}-"
@@ -137,7 +144,7 @@ def validate_recap(recap):
     try:
         require(
             type(recap["schema_version"]) is int
-            and recap["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION),
+            and recap["schema_version"] in (SCHEMA_VERSION, UNCLASSIFIED_SCHEMA_VERSION, ATTEMPT_SCHEMA_VERSION, ATTEMPT_UNCLASSIFIED_SCHEMA_VERSION),
             "Version de schéma incompatible",
         )
         require(
@@ -192,7 +199,8 @@ def validate_recap(recap):
         )
 
         supports = recap["supports"]
-        unclassified = recap["schema_version"] == UNCLASSIFIED_SCHEMA_VERSION
+        attempt_schema = recap["schema_version"] in (ATTEMPT_SCHEMA_VERSION, ATTEMPT_UNCLASSIFIED_SCHEMA_VERSION)
+        unclassified = recap["schema_version"] in (UNCLASSIFIED_SCHEMA_VERSION, ATTEMPT_UNCLASSIFIED_SCHEMA_VERSION)
         if unclassified:
             validate_processing_computer(recap["computer"])
         elif "computer" in recap:
@@ -243,6 +251,7 @@ def validate_recap(recap):
                     key for key in (
                         "physical_hdd_metrics",
                         "native_ssd_metrics",
+                        "physical_attempt",
                     )
                     if key in support
                 ]
@@ -254,7 +263,9 @@ def validate_recap(recap):
 
                 key = measurement_keys[0]
 
-                validate_physical_report({
+                validator = validate_attempt_report if key == "physical_attempt" else validate_physical_report
+                require(key != "physical_attempt" or attempt_schema, "Tentative physique hors schéma")
+                validator({
                     "support": support,
                     key: support[key],
                     "technical_metrics": support["technical_metrics"],
@@ -265,7 +276,7 @@ def validate_recap(recap):
                     "physical_verified": support["technical_result"] == "SUCCÈS",
                 })
             else:
-                require(support["technical_result"] != "SUCCÈS", "Succes sans mesures")
+                require(support["technical_result"] not in ("SUCCÈS", "BLOQUÉ"), "Résultat physique sans preuve")
                 if "technical_metrics" in support:
                     validate_metrics(support["technical_metrics"], support)
 
@@ -317,6 +328,7 @@ def validate_recap(recap):
             "Plusieurs disques système",
         )
 
+        require(attempt_schema == any("physical_attempt" in s for s in supports), "Schéma de tentative incohérent")
         require(recap["simulation"] == (not any(is_physical(s) for s in supports)), "Mode incoherent")
         require(recap["physical_verified"] == all(is_physical(s) and s["technical_result"] == "SUCCÈS" and s["exported"] for s in supports), "Verification incoherente")
         expected = compute_counts(supports)

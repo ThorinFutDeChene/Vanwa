@@ -4,7 +4,7 @@ trap 'rc=$?; printf "VANWA_BUILD_INSIDE_FAILURE line=%s rc=%s command=%s\n" "$LI
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 export LANG=C.UTF-8
-ISO=Vanwa-v0.1.0-dev5-amd64.iso
+ISO=Vanwa-v0.1.0-dev6-amd64.iso
 [[ "${VANWA_ISO_NAME:?Identité ISO absente}" == "$ISO" ]]
 : "${VANWA_BUILD_COMMIT:?Commit de compilation absent}"
 
@@ -229,6 +229,7 @@ done
 test -x /usr/lib/user-setup/user-setup-apply
 test -x /usr/local/bin/vanwa-live-launch
 test -x /usr/local/bin/vanwa-live-data
+test -f /opt/vanwa/host_identity.py
 test -f /opt/vanwa/ui.py
 # Check the effective Live configuration, without touching host logind.
 idle_action=$(systemd-analyze cat-config systemd/logind.conf | awk '/^[[:space:]]*IdleAction[[:space:]]*=/ {sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); value=$0} END {print value}')
@@ -259,7 +260,9 @@ done
 xorriso -indev live-image-amd64.hybrid.iso -report_el_torito plain > "/out/$ISO.boot-report.txt" 2>&1
 VERIFY=$(mktemp -d /build/vanwa-verify.XXXXXXXX)
 xorriso -osirrox on -indev live-image-amd64.hybrid.iso -extract /live/filesystem.squashfs "$VERIFY/filesystem.squashfs"
-unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa etc/systemd/logind.conf.d/90-vanwa-idle.conf etc/systemd/sleep.conf.d/90-vanwa-sleep.conf etc/X11/xorg.conf.d/90-vanwa-screen.conf etc/systemd/system/sleep.target etc/systemd/system/suspend.target etc/systemd/system/hibernate.target etc/systemd/system/hybrid-sleep.target etc/systemd/system/suspend-then-hibernate.target
+unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa etc/systemd/logind.conf.d/90-vanwa-idle.conf etc/systemd/sleep.conf.d/90-vanwa-sleep.conf etc/X11/xorg.conf.d/90-vanwa-screen.conf etc/systemd/system/sleep.target etc/systemd/system/suspend.target etc/systemd/system/hibernate.target etc/systemd/system/hybrid-sleep.target etc/systemd/system/suspend-then-hibernate.target usr/local/bin/vanwa-live-data etc/systemd/system/vanwa-data.service
+cmp -- /src/scripts/live-data.sh "$VERIFY/root/usr/local/bin/vanwa-live-data"
+grep -Fxq 'ExecStart=/usr/local/bin/vanwa-live-data' "$VERIFY/root/etc/systemd/system/vanwa-data.service"
 cmp -- /src/packaging/90-vanwa-sleep.conf "$VERIFY/root/etc/systemd/sleep.conf.d/90-vanwa-sleep.conf"
 cmp -- /src/packaging/90-vanwa-screen.conf "$VERIFY/root/etc/X11/xorg.conf.d/90-vanwa-screen.conf"
 for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target; do
@@ -269,6 +272,7 @@ cmp -- /src/packaging/90-vanwa-idle.conf "$VERIFY/root/etc/systemd/logind.conf.d
 python3 /src/scripts/verify-live-image.py "$VERIFY/root/opt/vanwa" "/out/$VANWA_BUILD_INFO_FILE" "/out/$ISO.boot-report.txt" --commit "$VANWA_BUILD_COMMIT" | tee "/out/$ISO.verification.txt"
 echo "VANWA_LIVE_IDLE_ACTION_IGNORE=1" | tee -a "/out/$ISO.verification.txt"
 echo "VANWA_LIVE_SLEEP_TARGETS_MASKED=1" | tee -a "/out/$ISO.verification.txt"
+echo "VANWA_LIVE_DMI_COLLECTOR_OK=1" | tee -a "/out/$ISO.verification.txt"
 cp -- live-image-amd64.hybrid.iso "/out/$ISO"
 cp -- "/out/$VANWA_BUILD_INFO_FILE" "/out/$ISO.build-info.json"
 cd /out

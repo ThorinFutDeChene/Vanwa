@@ -23,6 +23,7 @@ from progress_clock import ProgressClock
 from shutdown_control import (
     shutdown_message,
     request_poweroff,
+    ShutdownAudit,
 )
 
 BG="#171B22"; PANEL="#222831"; FG="#F2F1EE"; MUTED="#ACB3BE"; COPPER="#C47A2C"
@@ -457,6 +458,9 @@ class App:
                 path = None
                 physical_metrics = None
                 native_metrics = None
+                physical_attempt = None
+                execution_entered = False
+                native_not_confirmed = False
                 active_method = (
                     physical_method_label(d)
                     if getattr(self, "physical_mode", False)
@@ -489,6 +493,7 @@ class App:
                         diag.event("certificate.publication_preflight.complete", date=qualified_publication_date.isoformat())
                     diag.event("engine.start", method=active_method)
                     if getattr(self, "physical_mode", False):
+                        execution_entered = True
                         if d.kind == "HDD":
                             from live_client import execute
                             from hdd_measurements import STATES
@@ -544,6 +549,7 @@ class App:
                             )
 
                             if native is None:
+                                native_not_confirmed = True
                                 raise InterruptedError(
                                     "Operation native non confirmee"
                                 )
@@ -562,16 +568,45 @@ class App:
                     diag.failure("engine.cancelled", exc)
                     result = "ANNULATION"
                     detail = str(exc)
+                    if getattr(self, "physical_mode", False):
+                        physical_metrics = native_metrics = None
+                        known_not_started = not execution_entered or native_not_confirmed
+                        physical_attempt = {
+                            "status": "not_started" if known_not_started else "unconfirmed",
+                            "code": "CANCELLED_BEFORE_START" if known_not_started else "CANCELLED_RESULT_UNCONFIRMED",
+                            "phase": "preflight" if known_not_started else "execution",
+                            "journal_id": journals[d.path].name,
+                        }
+                        detail = ("Effacement non démarré : annulation."
+                                  if known_not_started else
+                                  "Annulation demandée ; résultat physique non confirmé.")
 
                 except Exception as exc:
                     diag.failure("engine.exception", exc)
                     result = "ÉCHEC"
                     detail = str(exc)
+                    if getattr(self, "physical_mode", False):
+                        physical_metrics = native_metrics = None
+                        from ssd_preflight_error import SSDPreflightBlocked
+                        blocked = isinstance(exc, SSDPreflightBlocked)
+                        known_not_started = blocked or not execution_entered
+                        result = "BLOQUÉ" if known_not_started else "INDÉTERMINÉ"
+                        detail = (exc.reason if blocked else
+                                  "Précontrôle interrompu : effacement non démarré (voir diagnostic)."
+                                  if known_not_started else
+                                  "Résultat physique non confirmé ; consulter le diagnostic.")
+                        physical_attempt = {
+                            "status": "not_started" if known_not_started else "unconfirmed",
+                            "code": exc.code if blocked else
+                                    "PREFLIGHT_FAILED" if known_not_started else "EXECUTION_RESULT_UNCONFIRMED",
+                            "phase": "preflight" if known_not_started else "execution",
+                            "journal_id": journals[d.path].name,
+                        }
 
                 end = now()
-                diag.event("engine.result", "ERROR" if result in ("ÉCHEC", "ANNULATION") else "INFO",
+                diag.event("engine.result", "ERROR" if result in ("ÉCHEC", "ANNULATION", "BLOQUÉ", "INDÉTERMINÉ") else "INFO",
                            result=result, detail=str(detail), physical_metrics=physical_metrics,
-                           native_metrics=native_metrics, virtual_metrics=getattr(detail, "virtual_metrics", None))
+                           native_metrics=native_metrics, physical_attempt=physical_attempt, virtual_metrics=getattr(detail, "virtual_metrics", None))
                 diag.event("certificate.export.start", output=str(Path(self.output).absolute()))
 
                 try:
@@ -579,6 +614,7 @@ class App:
                         getattr(self, "physical_mode", False)
                         and physical_metrics is None
                         and native_metrics is None
+                        and physical_attempt is None
                     ):
                         raise RuntimeError("Resultat physique non disponible : aucun rapport de simulation emis")
                     outcome = record_operation(
@@ -595,6 +631,7 @@ class App:
                         storage_guard=storage_guard,
                         **({"physical_metrics": physical_metrics} if physical_metrics is not None else {}),
                         **({"native_metrics": native_metrics} if native_metrics is not None else {}),
+                        **({"physical_attempt": physical_attempt, "attempted_method": active_method} if physical_attempt is not None else {}),
                     )
 
                 except Exception as exc:
@@ -850,6 +887,10 @@ class App:
                             f"{failed} échec(s) technique(s)"
                         )
 
+                    for disk, outcome in result.records:
+                        if outcome.technical_result not in ("SIMULATION", "SUCCÈS"):
+                            lines.append(f"{disk.model} : {outcome.technical_result} — {outcome.technical_detail}")
+
                     if cancelled:
                         lines.append(
                             f"{cancelled} annulation(s)"
@@ -873,6 +914,7 @@ class App:
                     errors = [
                         f"{disk.model} ({disk.serial}) : "
                         f"{outcome.display_result} — "
+                        f"{'Réexport possible' if outcome.recoverable else 'Rapport non réexportable'} : "
                         f"{outcome.export_error}"
                         for disk, outcome in result.records
                         if not outcome.exported
@@ -917,20 +959,17 @@ class App:
                         side="left", padx=5
                     )
 
-                    from document_recovery import recovery_required
+                    from document_recovery import recovery_required, recovery_possible
 
                     if recovery_required(result):
-                        self.button(
-                            final_actions,
-                            "Reexporter les rapports",
-                            lambda: App.retry_documents(self),
-                        ).pack(side="left", padx=5)
+                        if recovery_possible(result):
+                            self.button(
+                                final_actions,
+                                "Reexporter les rapports",
+                                lambda: App.retry_documents(self),
+                            ).pack(side="left", padx=5)
 
                         self.return_button.configure(
-                            state="disabled"
-                        )
-
-                        self.shutdown_button.configure(
                             state="disabled"
                         )
 
@@ -958,9 +997,6 @@ class App:
                             pass
 
                     if result.internal_error:
-                        self.shutdown_button.configure(
-                            state="disabled"
-                        )
                         errors.insert(
                             0,
                             "Erreur interne : "
@@ -977,7 +1013,7 @@ class App:
         except queue.Empty: pass
         self.root.after(70,self.poll)
     def retry_documents(self):
-        if self.running:
+        if self.running or getattr(self, "shutdown_pending", False):
             return
 
         recovery = getattr(self, "document_recovery", None)
@@ -988,6 +1024,11 @@ class App:
                 "Recuperation",
                 "Contexte documentaire indisponible.",
             )
+            return
+
+        from document_recovery import recovery_possible
+        if not recovery_possible(result):
+            messagebox.showwarning("Récupération", "Aucun rapport récupérable. Les journaux sont conservés.")
             return
 
         try:
@@ -1002,9 +1043,12 @@ class App:
         self.events.put(("done", updated))
 
     def abandon_documents(self):
+        if self.running or getattr(self, "shutdown_pending", False):
+            return
         if not messagebox.askyesno(
             "Abandon definitif",
             "Les rapports non exportes seront perdus. "
+            "Les journaux conservés ne seront pas supprimés. "
             "Confirmer l'abandon ?",
         ):
             return
@@ -1025,27 +1069,46 @@ class App:
         show_signature(self)
 
     def shutdown(self):
-        if App.documents_pending(self):
-            return
-
+        terminal = getattr(self, "last_intervention_result", None)
         if (
             self.running
             or self.shutdown_pending
-            or not self.last_operation_records
+            or (not self.last_operation_records and terminal is None)
         ):
             return
 
         self.shutdown_pending = True
         accepted = False
+        audit = None
+        audit_error = ""
+        audit_status = "SHUTDOWN_CANCELLED"
 
         self.shutdown_button.configure(state="disabled")
         self.return_button.configure(state="disabled")
 
         try:
+            if self.live_shutdown:
+                try:
+                    audit = ShutdownAudit(self.output)
+                    audit.emit("shutdown.clicked",
+                               outcome=getattr(terminal, "status", None),
+                               missing_reports=sum(not o.exported for _, o in self.last_operation_records))
+                    audit_error = audit.error
+                except Exception as exc:
+                    audit_error = str(exc)
             message = shutdown_message(
                 self.last_operation_records,
-                self.summary_failed,
+                terminal.recap_failed if terminal is not None else self.summary_failed,
+                terminal=terminal is not None,
+                unresolved=getattr(terminal, "unresolved_count", 0),
             )
+            if getattr(terminal, "internal_error", ""):
+                message += "\n\nIntervention interrompue : erreur interne."
+            if App.documents_pending(self):
+                message += "\n\nConfirmer l’extinction abandonne explicitement les exports en attente ; les journaux conservés ne sont pas supprimés."
+
+            if audit_error:
+                message += "\n\nDiagnostic de l’arrêt indisponible : " + audit_error
 
             if not self.live_shutdown:
                 message += (
@@ -1059,7 +1122,14 @@ class App:
                 icon="warning",
                 default="no",
             ):
+                if audit is not None:
+                    audit.emit("shutdown.declined")
                 return
+
+            if audit is not None:
+                audit.emit("shutdown.confirmed",
+                           abandoning_pending_documents=App.documents_pending(self))
+            audit_status = "SHUTDOWN_FAILED"
 
             result = request_poweroff(
                 running=self.running,
@@ -1067,6 +1137,8 @@ class App:
                 requested=self.live_shutdown,
                 application=__file__,
                 output=self.output,
+                terminal=terminal is not None,
+                audit=audit,
             )
 
             if result == "SIMULATED":
@@ -1078,24 +1150,36 @@ class App:
                 )
             else:
                 accepted = True
+                audit_status = "SHUTDOWN_REQUEST_ACCEPTED"
                 self.status.configure(
                     text="EXTINCTION DEMANDÉE"
                 )
+                if audit is not None:
+                    audit.emit("shutdown.request_accepted", completion_confirmed=False)
 
         except Exception as exc:
+            if audit is not None:
+                audit.emit("shutdown.failed", "ERROR", exception=diag.exception_data(exc))
+            error = str(exc)
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                error += "\n" + str(exc.stderr).strip()
             messagebox.showerror(
                 "Extinction impossible",
-                str(exc),
+                error,
             )
 
         finally:
+            if audit is not None:
+                audit.finish(audit_status)
+                if audit.error and audit.error != audit_error and not accepted:
+                    messagebox.showwarning("Diagnostic d’arrêt incomplet", audit.error)
             if not accepted:
                 self.shutdown_pending = False
                 self.shutdown_button.configure(
                     state="normal"
                 )
                 self.return_button.configure(
-                    state="normal"
+                    state="disabled" if App.documents_pending(self) else "normal"
                 )
 
     def close(self):

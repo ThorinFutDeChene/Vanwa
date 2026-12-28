@@ -1,11 +1,12 @@
 """Portable read-only diagnostics viewer and byte-exact export."""
 import json
+import hashlib
 import os
 import stat
-import shutil
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from export_destination import downloads_directory
 
 
 def cleanup_completed_journals(base):
@@ -106,8 +107,15 @@ def summary(path, *, detailed=False):
                 invalid += 1
     disk = first.get('data', {}).get('disk', {})
     final_data = last.get('data', {})
+    shutdown = first.get('data', {}).get('environment', {}).get('journal_kind') == 'manual_shutdown'
     if last.get('event') != 'intervention.end':
-        state = 'Interrompu / incomplet'
+        state = 'Arrêt : journal incomplet' if shutdown else 'Interrompu / incomplet'
+    elif shutdown:
+        state = {
+            'SHUTDOWN_REQUEST_ACCEPTED': 'Arrêt demandé, accepté (non confirmé)',
+            'SHUTDOWN_FAILED': 'Arrêt : échec',
+            'SHUTDOWN_CANCELLED': 'Arrêt annulé',
+        }.get(final_data.get('status'), 'Arrêt : résultat inconnu')
     elif final_data.get('retained') or last.get('severity') in ('WARNING', 'ERROR', 'CRITICAL'):
         state = 'Anomalie conservee'
     else:
@@ -121,10 +129,35 @@ def summary(path, *, detailed=False):
 
 def export_file(source, destination):
     destination = Path(destination)
-    # Refuse overwrites, including of the source itself.
-    with source.open('rb') as src, destination.open('xb') as dst:
-        shutil.copyfileobj(src, dst)
-    return destination
+    # Exclusive publication, including same-name/source collisions. If a
+    # failed manual export left a partial file, remove only the file we made.
+    created = None
+    expected = hashlib.sha256()
+    try:
+        with source.open('rb') as src, destination.open('xb') as dst:
+            info = os.fstat(dst.fileno())
+            created = (info.st_dev, info.st_ino)
+            for block in iter(lambda: src.read(1024*1024), b''):
+                expected.update(block)
+                dst.write(block)
+            dst.flush()
+            os.fsync(dst.fileno())
+        actual = hashlib.sha256()
+        with destination.open('rb') as dst:
+            for block in iter(lambda: dst.read(1024*1024), b''):
+                actual.update(block)
+        if actual.digest() != expected.digest():
+            raise OSError('Relecture export non conforme')
+        return destination
+    except BaseException:
+        if created is not None:
+            try:
+                info = destination.lstat()
+                if (info.st_dev,info.st_ino)==created and stat.S_ISREG(info.st_mode):
+                    destination.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def show_diagnostics(parent, base):
@@ -174,13 +207,13 @@ def show_diagnostics(parent, base):
         path = selected()
         if path is None:
             return
-        folder = filedialog.askdirectory(parent=window, mustexist=True)
-        if folder:
-            try:
+        try:
+            folder = filedialog.askdirectory(parent=window, initialdir=str(downloads_directory()), mustexist=True)
+            if folder:
                 dest = export_file(path, Path(folder)/path.name)
                 messagebox.showinfo('Diagnostic', f'Journal integral exporte :\n{dest}', parent=window)
-            except OSError as exc:
-                messagebox.showerror('Diagnostic', str(exc), parent=window)
+        except OSError as exc:
+            messagebox.showerror('Diagnostic', str(exc), parent=window)
     buttons = ttk.Frame(window); buttons.pack(fill='x', padx=10, pady=10)
     for label, fn in [('Actualiser',refresh),('Consulter',view),('Exporter pour analyse IA',export)]:
         ttk.Button(buttons,text=label,command=fn).pack(side='left',padx=4)

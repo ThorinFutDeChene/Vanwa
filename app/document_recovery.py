@@ -170,3 +170,12 @@ def recovery_required(result):
             and not result.unresolved
         )
     )
+
+
+def recovery_possible(result):
+    """Offer retry only when a validated payload or a reconstructable recap exists."""
+    if result is None:
+        return False
+    if any(outcome.recoverable for _, outcome in result.records):
+        return True
+    return bool(result.recap_failed and not result.unresolved and not result.export_failed)

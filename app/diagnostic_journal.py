@@ -3,6 +3,7 @@ import atexit
 import contextvars
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import json
 import logging
@@ -115,13 +116,25 @@ def hardware_snapshot():
     unavailable = []
     collection_warnings = []
     base = Path('/sys/class/dmi/id')
+    from host_identity import read_live_snapshot
+    snapshot = read_live_snapshot()
+    fallback = snapshot.get('values', {})
+    restricted_unavailable = snapshot.get('unavailable', {})
+    privileged_fields = []
     for key in ('sys_vendor','product_name','product_version','product_serial','product_uuid','bios_vendor','bios_version','bios_date','board_name'):
         try:
             values[key] = (base/key).read_text().strip()
         except FileNotFoundError:
             unavailable.append({'source': 'dmi', 'field': key, 'reason': 'NOT_EXPOSED'})
         except OSError as exc:
-            collection_warnings.append({'source': 'dmi', 'field': key, 'exception': exception_data(exc)})
+            if isinstance(exc, PermissionError) and key in fallback:
+                values[key] = fallback[key]
+                privileged_fields.append(key)
+            elif isinstance(exc, PermissionError) and restricted_unavailable.get(key) in ('NOT_EXPOSED', 'INVALID_OR_EMPTY'):
+                unavailable.append({'source': 'dmi', 'field': key, 'reason': restricted_unavailable[key]})
+            else:
+                collection_warnings.append({'source': 'dmi', 'field': key, 'exception': exception_data(exc)})
+    values['dmi_from_live_snapshot'] = privileged_fields
     values['boot_mode'] = 'UEFI' if Path('/sys/firmware/efi').is_dir() else 'BIOS/unknown'
     try:
         cpu = Path('/proc/cpuinfo').read_text(errors='replace')
@@ -340,6 +353,8 @@ def runtime_snapshot(disk=None):
                                   'exception': exception_data(exc)})
     result['thermal'] = temperatures
     hwmon_values = {}
+    hwmon_unavailable = []
+    hwmon_readable = []
     try:
         hwmons = sorted(Path('/sys/class/hwmon').glob('hwmon*'))
     except OSError as exc:
@@ -351,18 +366,41 @@ def runtime_snapshot(disk=None):
             stem = input_path.name[:-6]
             try:
                 millidegrees = int(input_path.read_text().strip())
-                label_path = sensor / (stem + '_label')
-                label = label_path.read_text().strip() if label_path.exists() else stem
-                values[label] = {'millidegrees_celsius': millidegrees,
-                                 'degrees_celsius': millidegrees / 1000.0}
             except FileNotFoundError:
                 continue
-            except (OSError, ValueError) as exc:
+            except OSError as exc:
+                # Kernel drivers may expose optional channels that cannot be sampled.
+                # Preserve the specific errno and field without inventing a value.
+                if exc.errno in (errno.EINVAL, errno.ENODATA):
+                    hwmon_unavailable.append({'source': 'hwmon.runtime', 'device': sensor.name,
+                                              'field': input_path.name, 'reason': 'CHANNEL_UNAVAILABLE',
+                                              'errno': exc.errno})
+                else:
+                    warnings_list.append({'source': 'hwmon.runtime', 'device': sensor.name,
+                                          'field': input_path.name, 'exception': exception_data(exc)})
+                continue
+            except ValueError as exc:
                 warnings_list.append({'source': 'hwmon.runtime', 'device': sensor.name,
                                       'field': input_path.name, 'exception': exception_data(exc)})
+                continue
+            label_path = sensor / (stem + '_label')
+            try:
+                label = label_path.read_text().strip() or stem
+            except FileNotFoundError:
+                label = stem
+            except OSError as exc:
+                label = stem
+                warnings_list.append({'source': 'hwmon.runtime', 'device': sensor.name,
+                                      'field': label_path.name, 'exception': exception_data(exc)})
+            # Preserve a readable value even if label discovery had a problem.
+            values[label] = {'millidegrees_celsius': millidegrees,
+                             'degrees_celsius': millidegrees / 1000.0}
+            hwmon_readable.append((sensor.name, input_path.name))
         if values:
             hwmon_values[sensor.name] = values
     result['hwmon_temperatures'] = hwmon_values
+    result['hwmon_unavailable'] = hwmon_unavailable
+    result['hwmon_readable'] = hwmon_readable
     result['collection_warnings'] = warnings_list
     return result
 
@@ -456,6 +494,8 @@ class Journal:
         self.last_sample = 0
         self.last_sync = time.monotonic()
         self.reported_warnings = set()
+        self.observed_hwmon_unavailable = set()
+        self.observed_hwmon_readable = set()
         self.live_power_monitor = bool(live)
         self.last_power_risk = None
         self.fd = None
@@ -474,6 +514,7 @@ class Journal:
             self.record_collection_warnings('power', initial_power.get('_collection_warnings', []))
             self.record_power_risk(initial_power)
             self.record_collection_warnings('runtime', initial_runtime.get('collection_warnings', []))
+            self.record_hwmon_availability(initial_runtime)
             if live:
                 try:
                     validate_build_metadata(metadata, live=True)
@@ -535,6 +576,25 @@ class Journal:
             self.reported_warnings.add(key)
             self.emit(source + '.collection_warning', 'WARNING', detail=item)
 
+    def record_hwmon_availability(self, snapshot):
+        # Known optional channels that cannot be sampled at boot are informational.
+        # If a channel was readable in this intervention and stops responding,
+        # retain the journal even if all erase phases eventually succeed.
+        readable = {tuple(key) for key in snapshot.get('hwmon_readable', [])}
+        self.observed_hwmon_unavailable.difference_update(readable)
+        self.observed_hwmon_readable.update(readable)
+        unavailable = {(item['device'], item['field']): item
+                       for item in snapshot.get('hwmon_unavailable', [])}
+        for key in self.observed_hwmon_readable - readable - set(unavailable):
+            unavailable[key] = {'source': 'hwmon.runtime', 'device': key[0],
+                                'field': key[1], 'reason': 'CHANNEL_DISAPPEARED'}
+        for key, item in unavailable.items():
+            if key in self.observed_hwmon_unavailable:
+                continue
+            self.observed_hwmon_unavailable.add(key)
+            severity = 'WARNING' if key in self.observed_hwmon_readable else 'INFO'
+            self.emit('runtime.hwmon.unavailable', severity, detail=item)
+
     def record_power_risk(self, snapshot):
         if not self.live_power_monitor:
             return
@@ -562,6 +622,7 @@ class Journal:
             self.record_collection_warnings('power', power.get('_collection_warnings', []))
             self.record_power_risk(power)
             self.record_collection_warnings('runtime', runtime.get('collection_warnings', []))
+            self.record_hwmon_availability(runtime)
             self.emit('engine.progress', durable=False, percent=percent, phase=phase,
                       power=power, runtime=runtime)
 
@@ -581,7 +642,7 @@ class Journal:
     def finish(self, success, **data):
         with self.lock:
             keep = not success or self.anomaly or self.broken
-            self.emit('intervention.end', 'WARNING' if keep else 'INFO', retained=keep, **data)
+            self.emit('intervention.end', retained=keep, success=bool(success), **data)
             if not keep and not self.broken:
                 try:
                     self.check_identity()
@@ -765,7 +826,10 @@ def _audit_hook(name, args):
         event('process.os_system', 'WARNING', command=clean(command))
         return
     if name in ('os.exec', 'os.execve', 'os.posix_spawn', 'os.posix_spawnp'):
-        event('process.os_exec', 'WARNING', operation=name,
+        # posix_spawn is a normal implementation of subprocess.Popen. The
+        # operation and argv are still logged, but creation alone is not an error.
+        level = 'INFO' if name in ('os.posix_spawn', 'os.posix_spawnp') else 'WARNING'
+        event('process.os_exec', level, operation=name,
               arguments=_safe_argv(args[1]) if len(args) > 1 else None)
 
 

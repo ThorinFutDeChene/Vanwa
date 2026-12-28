@@ -9,6 +9,7 @@ from math import isfinite
 
 from core import live_environment, fixtures
 from physical_result import PhysicalResult, validate
+from ssd_preflight_error import SSDPreflightBlocked
 from diagnostic_journal import event as diagnostic_event
 
 
@@ -142,6 +143,26 @@ def execute(
                          response=event)
 
         if event.get("type") != "prepared":
+            if event.get("type") == "error" and event.get("error") == "SSDPreflightBlocked":
+                # Only a canonical, technology-matching refusal before plan
+                # validation/confirmation can claim no native start.
+                try:
+                    blocked = SSDPreflightBlocked.from_public(
+                        event.get("blocked"), disk.kind
+                    )
+                except ValueError:
+                    raise RuntimeError("SSD preparation failed: invalid refusal") from None
+                proc.stdin.close()
+                for line in proc.stdout:
+                    final_event = receive(line)
+                    if final_event.get("type") != "diagnostic":
+                        raise RuntimeError("Unexpected event after SSD preparation refusal")
+                    packet = final_event["diagnostic"]
+                    diagnostic_event(packet["event"], packet["severity"],
+                                     durable=packet.get("durable", True), **packet["data"])
+                if proc.wait() != 1:
+                    raise RuntimeError("SSD preparation failed: invalid termination")
+                raise blocked
             raise RuntimeError("SSD preparation failed")
 
         plan = validate_plan(

@@ -295,7 +295,7 @@ class TerminalResultTests(unittest.TestCase):
         app, error = self.render(InterventionResult((), internal_error="Erreur test"))
         self.assertEqual(app.status.configure.call_args.kwargs["text"], "ERREUR INTERNE")
         error.assert_called_once()
-        app.shutdown_button.configure.assert_called_with(state="disabled")
+        app.shutdown_button.configure.assert_not_called()
 
     def test_terminal_success(self):
         app, error = self.render(self.make_result())

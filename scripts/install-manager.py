@@ -76,7 +76,7 @@ def sync_directory(path):
         os.close(fd)
 
 
-def install(payload, root, *, guard=usb_identity):
+def install(payload, root, *, guard=usb_identity, create_python_launcher=True):
     payload = Path(payload).resolve(strict=True)
     root = Path(root).resolve(strict=True)
     if payload == root or payload in root.parents or root in payload.parents:
@@ -98,6 +98,13 @@ def install(payload, root, *, guard=usb_identity):
         raise FileExistsError("Pending update: use --recover first")
     if existing.intersection(name.casefold() for name in ENTRIES):
         raise FileExistsError('Manager already present or name collision; update not supported')
+    launcher = payload/'Manager/Vanwa-Manager.py'
+    add_launcher = create_python_launcher and launcher.is_file()
+    if add_launcher:
+        if launcher.is_symlink() or launcher.stat().st_size > 64*1024 or launcher.stat().st_size == 0:
+            raise ValueError('Invalid Python launcher template')
+        if 'vanwa-manager.py' in existing:
+            raise FileExistsError('Existing Python launcher; no overwrite')
     entries = [item for name in ENTRIES for item in inventory(payload / name)]
     files = {p.relative_to(payload).as_posix() for p, directory in entries if not directory}
     required = {'Manager/manager.py', 'Runtime/Windows/python.exe',
@@ -106,7 +113,7 @@ def install(payload, root, *, guard=usb_identity):
         raise ValueError('Combined Windows/Linux payload required')
     if b'\r' in (payload / 'Vanwa-Manager-Linux.sh').read_bytes():
         raise ValueError('Linux launcher must use LF')
-    if shutil.disk_usage(root).free < sum(p.stat().st_size for p, d in entries if not d):
+    if shutil.disk_usage(root).free < sum(p.stat().st_size for p, d in entries if not d) + (launcher.stat().st_size if add_launcher else 0):
         raise OSError('Insufficient free space')
     # Exclusive creation works on FAT/exFAT. Launchers are published last.
     created = []
@@ -126,6 +133,16 @@ def install(payload, root, *, guard=usb_identity):
                     os.fsync(out.fileno())
                 if digest(source) != digest(target):
                     raise OSError(f'Copy verification failed: {target}')
+        if add_launcher:
+            check()
+            target = root/'Vanwa-Manager.py'
+            with launcher.open('rb') as src, target.open('xb') as out:
+                created.append((target, False))
+                shutil.copyfileobj(src,out)
+                out.flush()
+                os.fsync(out.fileno())
+            if digest(launcher) != digest(target):
+                raise OSError('Python launcher copy verification failed')
         check()
         for target, directory in reversed(created):
             if directory:
@@ -143,7 +160,7 @@ def install(payload, root, *, guard=usb_identity):
             else:
                 target.unlink()
         raise
-    return len(files)
+    return len(files) + int(add_launcher)
 
 
 
@@ -312,7 +329,7 @@ def update(payload, root, *, guard=usb_identity):
         def stage_guard(_):
             check()
             return 'staging'
-        count = install(payload, stage, guard=stage_guard)
+        count = install(payload, stage, guard=stage_guard, create_python_launcher=False)
         if manifest(stage) != new_manifest or manifest(root) != old_manifest:
             raise OSError('Manifest changed during preparation')
         check()
