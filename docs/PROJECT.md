@@ -1,8 +1,8 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version: 0.1.0-dev7 (Manager-only development candidate)
-Checkpoint: P08.3
+Version: 0.1.0-dev8 (development candidate)
+Checkpoint: P08.4
 
 ## Architecture
 
@@ -227,3 +227,7 @@ vers la prochaine DEV sans formatage et sans modifier de tag publié.
 ### P08.3 — Mise à jour ISO sans dépendance au presse-papiers
 
 Manager uniquement : la DEV6 reste la dernière ISO qualifiée. Copie relue avec retour explicite, script personnel sauvegardable hors clé, instructions accessibles après téléchargement. L’outil natif de mise à jour et ses protections restent inchangés.
+
+### P08.4 — Contrôle guidé du gel ATA
+
+Vérification en lecture seule sur SSD sélectionné, protocole worker sans jeton, identité et topologie recontrôlées avant/après, journal conservé. Pas de dégel automatique qualifié, aucun changement de sécurité/antiveille. Rapport et confirmation d’effacement restent indépendants. Manager distingue ces nouveaux journaux de diagnostic (aucun effacement). Voir docs/P08.4-ATA-recheck.md.

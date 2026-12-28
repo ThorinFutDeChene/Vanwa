@@ -14,9 +14,9 @@ lost, gone or departed.
 
 ## Project status
 
-Version: 0.1.0-dev7 (Manager-only development candidate)
+Version: 0.1.0-dev8 (development candidate)
 
-Development checkpoint: P08.3
+Development checkpoint: P08.4
 
 WARNING: Development version.
 Physical HDD integration is present; hardware qualification remains required.
@@ -93,7 +93,7 @@ be mounted and provisioned with the boot manager; no formatting is performed.
 ## DEV6 ISO construction
 
 From a clean local DEV6 commit, `bash scripts/build-iso.sh` builds a hybrid
-image in a new `dist/Vanwa-v0.1.0-dev7-build.*` directory. The SHA-256,
+image in a new `dist/Vanwa-v0.1.0-dev8-build.*` directory. The SHA-256,
 embedded-source verification and El Torito report are retained with the ISO.
 No device is prepared or erased by this build. Actual BIOS/UEFI/Secure Boot
 and FAT/exFAT acceptance remain separate. See `docs/P07.8-dev4.md`.

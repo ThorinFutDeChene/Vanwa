@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-dev7 — P08.3 (Manager-only candidate)
+## 0.1.0-dev8 — P08.4 (candidate)
+
+- Guided ATA Frozen diagnosis and explicit bounded read-only recheck.
+- No automatic power transition or security bypass; identity, topology, storage and journal checked, fresh selection and confirmation required before any erase.
+- Manager explicitly distinguishes retained ATA probe journals from a successful erase.
+
+## 0.1.0-dev7 — P08.3 (published Manager-only prerelease)
 
 - Copy the native ISO update command with explicit verification and feedback; paste before leaving the clipboard owner.
 - Save a non-executable script in host Downloads, no overwrite or auto-execution; reopen installation instructions after download.

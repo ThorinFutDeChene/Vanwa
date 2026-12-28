@@ -78,6 +78,7 @@ class App:
         self.last_operation_records = ()
         self.summary_failed = False
         self.shutdown_pending = False
+        self.ata_recheck_active = False
         self.progress_clock = ProgressClock()
         self.estimate_allowed = False
         self.clock_job = None
@@ -137,7 +138,7 @@ class App:
     def clear(self):
         for w in self.body.winfo_children(): w.destroy()
     def home(self):
-        if App.documents_pending(self):
+        if getattr(self, "ata_recheck_active", False) is True or App.documents_pending(self):
             return
 
         self.last_intervention_result = None
@@ -174,6 +175,8 @@ class App:
             ).pack(side="left", padx=4)
         self.button(actions,"Historique des certificats",self.history).pack(side="left",padx=8)
         self.button(actions,"Diagnostics IA",lambda: show_diagnostics(self.root, Path(self.output).absolute().parent)).pack(side="left",padx=8)
+        if self.physical_mode:
+            self.button(actions, "Vérifier SSD ATA", self.check_selected_ata).pack(side="left", padx=4)
         self.button(actions,"EFFACER LES SUPPORTS" if self.physical_mode else "LANCER LA SIMULATION",self.confirm,True).pack(side="right")
     def toggle_inventory(self):
         if self.live_mode:
@@ -189,7 +192,24 @@ class App:
         self.clear()
         self.history_view = HistoryView(self)
 
+    def check_selected_ata(self):
+        if self.running or self.shutdown_pending or App.documents_pending(self):
+            return
+        selected = [self.disks[int(x)] for x in self.tree.selection()]
+        if len(selected) != 1 or selected[0].kind != "SSD" or not admissible(selected[0]):
+            return messagebox.showwarning("Vérification ATA", "Sélectionne un seul SSD SATA admissible.")
+        self.show_ata_recheck(selected[0])
+
+    def show_ata_recheck(self, disk, previous_journal="", previous_report=""):
+        if (not self.physical_mode or self.running or self.shutdown_pending
+                or App.documents_pending(self) or disk.kind != "SSD" or not admissible(disk)):
+            return
+        from ata_recheck_view import ATARecheckView
+        ATARecheckView(self, disk, previous_journal=previous_journal, previous_report=previous_report)
+
     def confirm(self):
+        if getattr(self, "ata_recheck_active", False) is True:
+            return
         ds=[self.disks[int(x)] for x in self.tree.selection()]
         if self.physical_mode and any(not admissible(d) for d in ds):
             return messagebox.showerror("Support", "Support physique non admissible.")
@@ -960,6 +980,18 @@ class App:
                     )
 
                     from document_recovery import recovery_required, recovery_possible
+
+                    # A blocked ATA attempt may be checked again without
+                    # authorizing any erase. Link to the incident if available.
+                    from ata_recheck import frozen_targets
+                    frozen = frozen_targets(result.records) if getattr(self, "physical_mode", False) else ()
+                    if len(frozen) == 1 and not recovery_required(result):
+                        target, journal, report = frozen[0]
+                        self.button(final_actions, "Vérifier de nouveau le SSD",
+                            lambda: App.show_ata_recheck(self, target, journal, report)).pack(side="left", padx=5)
+                    elif frozen:
+                        lines.append("Pour vérifier un SSD gelé, retourne à l’inventaire et sélectionne-le seul.")
+                        self.detail.configure(text="\n".join(lines))
 
                     if recovery_required(result):
                         if recovery_possible(result):

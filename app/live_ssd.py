@@ -77,7 +77,7 @@ def run_session(
     }:
         raise ValueError("Unexpected preparation fields")
 
-    if request["action"] != "prepare":
+    if request["action"] not in ("prepare", "probe"):
         raise PermissionError("Preparation required")
 
     if request["method"] is not None and not isinstance(
@@ -86,13 +86,17 @@ def run_session(
         raise ValueError("Invalid requested method")
 
     disk = Disk(**request["disk"])
+    probe_only = request["action"] == "probe"
+    if probe_only and (disk.kind != "SSD" or request["method"] is not None):
+        raise PermissionError("Read-only ATA probe required")
 
     guard.check()
 
     from diagnostic_journal import smart_snapshot, wire, exception_data
     wire("ssd.worker.preflight", device=disk.path, serial=disk.serial,
          capacity=disk.size, technology=disk.kind)
-    smart_snapshot(disk, "before")
+    if not probe_only:
+        smart_snapshot(disk, "before")
     guard.check()
 
     try:
@@ -108,6 +112,14 @@ def run_session(
             "diagnostic": exception_data(exc, include_message=False),
         })
         return 1
+
+    if probe_only:
+        # A distinct protocol state: never emit an execution token, read an
+        # execution message, or invoke the engine on this code path.
+        guard.check()
+        wire("ata.recheck.worker.checked", method=plan.method)
+        emit({"type": "checked", "plan": asdict(plan)})
+        return 0
 
     token = secrets.token_hex(32)
 

@@ -112,6 +112,37 @@ def validate_result(disk, plan, payload):
     return result
 
 
+def probe_ata(disk):
+    """One bounded read-only worker session; no erase confirmation token."""
+    if not live_environment() or disk in fixtures() or disk.kind != "SSD":
+        raise PermissionError("Physical ATA Live session required")
+    result = subprocess.run(
+        WORKER, input=json.dumps({"action": "probe", "disk": asdict(disk), "method": None}, allow_nan=False) + "\n",
+        text=True, capture_output=True, timeout=90,
+    )
+    terminal = None
+    for line in result.stdout.splitlines():
+        event = receive(line)
+        if event.get("type") == "diagnostic":
+            packet = event["diagnostic"]
+            diagnostic_event(packet["event"], packet["severity"],
+                             durable=packet.get("durable", True), **packet["data"])
+            continue
+        if terminal is not None:
+            raise RuntimeError("Unexpected event after ATA probe")
+        terminal = event
+    if terminal is None:
+        raise RuntimeError("No ATA probe response")
+    if terminal.get("type") == "checked" and result.returncode == 0:
+        if set(terminal) != {"type", "plan"}:
+            raise RuntimeError("Unexpected ATA probe response fields")
+        return validate_plan(disk, terminal["plan"], None)
+    if (terminal.get("type") == "error" and terminal.get("error") == "SSDPreflightBlocked"
+            and result.returncode == 1):
+        raise SSDPreflightBlocked.from_public(terminal.get("blocked"), disk.kind)
+    raise RuntimeError("ATA probe failed or state uncertain")
+
+
 def execute(
     disk,
     confirm,

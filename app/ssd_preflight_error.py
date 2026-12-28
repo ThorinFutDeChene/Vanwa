@@ -60,12 +60,12 @@ def classify(capabilities, technology):
             code = "ATA_SECURITY_UNKNOWN"
         elif capabilities.locked:
             code = "ATA_LOCKED"
-        elif capabilities.frozen:
-            code = "ATA_FROZEN"
         elif capabilities.security_enabled:
             code = "ATA_SECURITY_ENABLED"
         elif capabilities.security_count_expired is True:
             code = "ATA_COUNT_EXPIRED"
+        elif capabilities.frozen:
+            code = "ATA_FROZEN"
         elif not capabilities.methods:
             code = "ATA_NO_METHOD"
         else:

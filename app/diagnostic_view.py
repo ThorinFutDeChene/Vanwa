@@ -107,15 +107,25 @@ def summary(path, *, detailed=False):
                 invalid += 1
     disk = first.get('data', {}).get('disk', {})
     final_data = last.get('data', {})
-    shutdown = first.get('data', {}).get('environment', {}).get('journal_kind') == 'manual_shutdown'
+    journal_kind = first.get('data', {}).get('environment', {}).get('journal_kind')
+    shutdown = journal_kind == 'manual_shutdown'
+    recheck = journal_kind == 'ata_recheck'
     if last.get('event') != 'intervention.end':
-        state = 'Arrêt : journal incomplet' if shutdown else 'Interrompu / incomplet'
+        state = ('Arrêt : journal incomplet' if shutdown else
+                 'Contrôle ATA incomplet (non certifié)' if recheck else 'Interrompu / incomplet')
     elif shutdown:
         state = {
             'SHUTDOWN_REQUEST_ACCEPTED': 'Arrêt demandé, accepté (non confirmé)',
             'SHUTDOWN_FAILED': 'Arrêt : échec',
             'SHUTDOWN_CANCELLED': 'Arrêt annulé',
         }.get(final_data.get('status'), 'Arrêt : résultat inconnu')
+    elif recheck:
+        state = {
+            'ATA_RECHECK_READY': 'Contrôle ATA favorable (aucun effacement)',
+            'ATA_RECHECK_BLOCKED': 'Contrôle ATA bloqué (aucun effacement)',
+            'ATA_RECHECK_CANCELLED': 'Contrôle ATA annulé',
+            'ATA_RECHECK_REFUSED': 'Contrôle ATA non confirmé',
+        }.get(final_data.get('status'), 'Contrôle ATA : résultat inconnu')
     elif final_data.get('retained') or last.get('severity') in ('WARNING', 'ERROR', 'CRITICAL'):
         state = 'Anomalie conservee'
     else:

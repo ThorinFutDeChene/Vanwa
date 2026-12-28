@@ -139,6 +139,15 @@ class LauncherMigrationTests(unittest.TestCase):
         self.assertFalse((self.root/update.ROOT_LAUNCHER).exists());self.protected()
 
 class ShutdownSummaryTests(unittest.TestCase):
+    def test_ata_recheck_journal_distinct_from_erase(self):
+        from diagnostic_view import summary
+        with tempfile.TemporaryDirectory() as work:
+            p=Path(work)/'journal.jsonl'
+            first={'event':'intervention.start','utc':'2026-01-01','severity':'INFO','data':{'environment':{'journal_kind':'ata_recheck'},'disk':{'model':'SSD TEST','serial':'FIXTURE'}}}
+            end={'event':'intervention.end','severity':'INFO','data':{'status':'ATA_RECHECK_READY','retained':True,'success':False}}
+            p.write_text(json.dumps(first)+'\n'+json.dumps(end)+'\n')
+            self.assertIn('aucun effacement',summary(p)[3])
+
     def test_manual_shutdown_not_claimed_complete(self):
         from diagnostic_view import summary
         with tempfile.TemporaryDirectory() as work:

@@ -166,13 +166,13 @@ class CertificateResultTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     def test_version(self):
-        self.assertEqual(VERSION, "0.1.0-dev7")
+        self.assertEqual(VERSION, "0.1.0-dev8")
 
         text = self.contents(
             self.report("SIMULATION")
         )
 
-        self.assertIn("v0.1.0-dev7", text)
+        self.assertIn("v0.1.0-dev8", text)
         self.assertNotIn("v0.1.0-dev2", text)
 
     def test_no_physical_claim(self):
