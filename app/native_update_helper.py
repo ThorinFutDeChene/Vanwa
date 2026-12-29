@@ -23,7 +23,7 @@ import tarfile
 import time
 
 from native_iso_apply import (SECTOR, HEX, VER, version_key, verify_public_asset,
-                              mbr_entry, patch_image, normalized_digest)
+                              mbr_entry, patch_image, normalized_digest, _OBSERVER)
 
 STATE = Path('/var/lib/vanwa-native-update')
 ENV = {'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'}
@@ -220,6 +220,162 @@ def mount_rows():
         rows.append((a[2],unescape_mount(a[3]),unescape_mount(a[4]),a[5].split(','),b[0],unescape_mount(b[1])))
     return rows
 
+# Read-only /proc inspection. No command line, environment, arguments, or
+# open path names are retained or sent. PID can be reused: only accept
+# observations between identical start-time samples, never act on a PID.
+BUSY_MAX_ROWS=10
+BUSY_MAX_PIDS=16384
+BUSY_MAX_ACCESSES=200000
+BUSY_SECONDS=12
+BUSY_MAX_SCANS=20
+BUSY_WAIT_SECONDS=300
+ACCESS_TYPES=('cwd','root','exe','fd','mmap','namespace')
+
+def safe_name(value):
+    return re.sub(r'[^A-Za-z0-9_.+ -]', '?', str(value))[:64] or '?'
+
+def proc_identity(base):
+    raw=(base/'stat').read_text(errors='replace')
+    a=raw.find('(');b=raw.rfind(')')
+    fields=raw[b+2:].split()
+    if a<0 or b<a or len(fields)<20:raise ValueError('proc_stat')
+    return fields[19],fields[0],int(fields[6]),safe_name(raw[a+1:b])
+
+def target_access(path, targets):
+    info=path.stat()
+    if stat.S_ISBLK(info.st_mode):
+        device=mm(info.st_rdev)
+        if device in targets:return device
+    device=mm(info.st_dev)
+    return device if device in targets else None
+
+def inspect_busy(dev, *, proc=Path('/proc')):
+    """Return clear only with complete bounded visibility; never trust names.
+    Kernel pseudo-processes have no ordinary user file handles. Moving tasks
+    are skipped only when demonstrably gone, and every live inaccessible
+    process makes a clear result impossible.
+    """
+    dev.check()
+    targets={dev.q['major_minor']:str(dev.dev),**{k:str(v) for k,v in dev.parts.items()}}
+    rows=[];uncertain=False;accesses=0;deadline=time.monotonic()+BUSY_SECONDS
+    seen_namespaces=set()
+    try:
+        # The privileged helper's own namespace is already checked by Device.
+        seen_namespaces.add((proc/'self'/'ns'/'mnt').stat().st_ino)
+        bases=sorted((p for p in proc.iterdir() if p.name.isdigit()),key=lambda p:int(p.name))
+    except OSError:return 'unknown',[],True
+    if len(bases)>BUSY_MAX_PIDS:return 'unknown',[],True
+    def budget():
+        nonlocal accesses
+        accesses+=1
+        if accesses>BUSY_MAX_ACCESSES or time.monotonic()>deadline:raise TimeoutError('scan_bounds')
+    for base in bases:
+        if accesses>=BUSY_MAX_ACCESSES or time.monotonic()>deadline:
+            uncertain=True;break
+        try:
+            budget();before=proc_identity(base)
+        except FileNotFoundError:continue
+        except (OSError,ValueError):uncertain=True;continue
+        if before[1] in ('Z','X') or before[2]&0x00200000:continue # PF_KTHREAD
+        observed={}
+        def add(device,access):
+            if device in targets:observed.setdefault(device,set()).add(access)
+        incomplete=False
+        try:
+            # UID, not arbitrary name from the target environment.
+            # status's file UID is unsuitable for non-dumpable programs;
+            # use the real UID explicitly from the kernel field.
+            status=(base/'status').read_text(errors='replace')
+            uid=int(next(line for line in status.splitlines() if line.startswith('Uid:')).split()[1])
+            try:user=safe_name(pwd.getpwuid(uid).pw_name)
+            except KeyError:user=str(uid)
+            for access in ('cwd','root','exe'):
+                budget()
+                try:add(target_access(base/access,targets),access)
+                except FileNotFoundError:
+                    # An executable can legitimately have been unlinked.
+                    # If cwd/root vanished while still alive, visibility is
+                    # incomplete; never infer clearance.
+                    if access!='exe':incomplete=True
+            for fd in (base/'fd').iterdir():
+                budget()
+                try:add(target_access(fd,targets),'fd')
+                except FileNotFoundError:pass # descriptor closed in this interval
+            # Memory-mapped files can keep a volume busy after fd closure.
+            # Only parse numeric device ID; pathname and addresses discarded.
+            with (base/'maps').open('rt',errors='replace') as stream:
+                for line in stream:
+                    budget()
+                    fields=line.split(maxsplit=5)
+                    if len(fields)<5:raise ValueError('proc_maps')
+                    maj,minor=fields[3].split(':')
+                    add(f'{int(maj,16)}:{int(minor,16)}','mmap')
+            namespace=(base/'ns'/'mnt').stat().st_ino
+            if namespace not in seen_namespaces:
+                # A different mount namespace could keep a partition mounted
+                # even without visible open files. This is a conservative
+                # blocker; closing the owning app/namespace is user action.
+                with (base/'mountinfo').open('rt',errors='replace') as stream:
+                    for line in stream:
+                        budget()
+                        fields=line.split(maxsplit=4)
+                        if len(fields)<4:raise ValueError('proc_mountinfo')
+                        add(fields[2],'namespace')
+                # Only cache non-blocking namespaces: if busy report all
+                # members up to the bounded diagnostic capacity.
+                if not any('namespace' in kinds for kinds in observed.values()):
+                    seen_namespaces.add(namespace)
+        except (OSError,ValueError,StopIteration):
+            incomplete=True
+        try:
+            after=proc_identity(base)
+        except FileNotFoundError:continue
+        except (OSError,ValueError):uncertain=True;continue
+        if (before[0],before[3])!=(after[0],after[3]):
+            uncertain=True;continue
+        if after[1] in ('Z','X'):continue
+        uncertain|=incomplete
+        for device,types in sorted(observed.items()):
+            if len(rows)>=BUSY_MAX_ROWS:
+                uncertain=True;break
+            rows.append({'pid':int(base.name),'program':before[3],'uid':uid,'user':user,
+                         'partition':targets[device],'access':[a for a in ACCESS_TYPES if a in types]})
+        if time.monotonic()>deadline or accesses>BUSY_MAX_ACCESSES:
+            uncertain=True;break
+    dev.check()
+    return ('busy' if rows else 'unknown' if uncertain else 'clear'),rows,uncertain
+
+class BusyGate:
+    def __init__(self,dev,e,reply_fd):
+        self.dev=dev;self.e=e;self.reply_fd=reply_fd;self.number=0
+    def wait(self,stage,*,pause=False,revalidate=None):
+        """Once blocked, clear must be explicitly continued, and then rescanned.
+        Revalidation happens after user decisions and before the final scan.
+        Never grant permission from a previously clean snapshot.
+        """
+        while True:
+            self.number+=1
+            require(self.number<=BUSY_MAX_SCANS,'busy_scan_limit')
+            status,rows,uncertain=inspect_busy(self.dev)
+            waiting=pause or status!='clear'
+            self.e.emit('busy_scan',scan_id=self.number,stage=stage,state=status,
+                        blockers=rows,incomplete=uncertain,waiting=waiting)
+            if not waiting:return
+            raw=read_line(self.reply_fd,128,timeout=BUSY_WAIT_SECONDS)
+            try:reply=json.loads(raw,object_pairs_hook=unique_object)
+            except (ValueError,UnicodeError) as exc:raise Refused('busy_reply') from exc
+            require(isinstance(reply,dict) and set(reply)=={'action','scan_id'}
+                    and type(reply['scan_id']) is int and reply['scan_id']==self.number,'busy_reply')
+            action=reply['action']
+            require(action in ('retry','continue','cancel'),'busy_reply')
+            require(action!='continue' or status=='clear','busy_reply')
+            self.e.emit('busy_decision',scan_id=self.number,stage=stage,action=action)
+            if action=='cancel':raise Cancelled('cancelled')
+            if action=='continue':
+                if revalidate is not None:revalidate()
+                pause=False
+            else:pause=True
+
 def open_tree(path):
     fd=os.open('/',os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
     try:
@@ -289,11 +445,21 @@ class Device:
         fd=os.open(self.dev,(os.O_RDWR|os.O_EXCL if writable else os.O_RDONLY)|os.O_NOFOLLOW|os.O_CLOEXEC)
         try:self.check(mounted=False if writable else None,fd=fd);return fd
         except BaseException:os.close(fd);raise
-    def unmount(self,user):
+    def unmount(self,user,evidence=None):
         self.check(mounted=True)
         for row in self.mounts:
             self.check();name=self.parts[row[0]]
-            command(['/usr/bin/udisksctl','unmount','--no-user-interaction','-b',str(name)],user=user)
+            if evidence is not None:evidence.emit('unmount_attempt',partition=str(name))
+            try:
+                command(['/usr/bin/udisksctl','unmount','--no-user-interaction','-b',str(name)],user=user,timeout=30)
+            except subprocess.CalledProcessError as exc:
+                if evidence is not None:evidence.emit('unmount_result',partition=str(name),returncode=exc.returncode)
+                raise
+            except subprocess.TimeoutExpired:
+                if evidence is not None:evidence.emit('unmount_result',partition=str(name),returncode=124)
+                raise
+            else:
+                if evidence is not None:evidence.emit('unmount_result',partition=str(name),returncode=0)
         self.check(mounted=False)
     def mount(self,user):
         self.check()
@@ -375,17 +541,50 @@ def copy_verified_iso(rootfd,ticket,new,evidence):
         require(not src.read(1) and h.hexdigest()==ticket['sha256'],'image_sha')
         dst.flush();os.fsync(dst.fileno())
 
-def tar_data(rootfd,backup,user,*,compare=False):
-    # GNU tar is unprivileged; root passes only the validated FAT root FD and
-    # fixed archive stream. No root interpretation/extraction of user files.
+def tar_data(rootfd,backup,user,*,compare=False,evidence=None):
+    """Unprivileged GNU tar; measure actual output size or shared input offset.
+    Tar padding/header size is unknown during creation. A comparison's
+    archive offset is not a declaration that all corresponding data passed.
+    The fixed tar exit and subsequent exact inventory remain mandatory.
+    """
     opts=['/usr/bin/tar','-C',f'/proc/self/fd/{rootfd}']
-    if compare:
-        with backup.open('rb') as f:
-            command(opts+['--compare','--file=-'],user=user,pass_fds=(rootfd,),stdin=f)
-    else:
-        with backup.open('xb') as f:
-            command(opts+['--create','--one-file-system','--file=-','.'],user=user,pass_fds=(rootfd,),stdout=f)
-            f.flush();os.fsync(f.fileno())
+    mode='rb' if compare else 'xb'
+    metric='Lecture archive pour comparaison' if compare else 'Sauvegarde données (archive)'
+    with backup.open(mode) as f:
+        total=os.fstat(f.fileno()).st_size if compare else None
+        def count():
+            return os.lseek(f.fileno(),0,os.SEEK_CUR) if compare else os.fstat(f.fileno()).st_size
+        def report(done,amount,finished):
+            if evidence is not None:evidence.emit('archive_progress',metric=metric,bytes_done=done,bytes_total=amount,finished=finished)
+        # Exact child and fixed argv; no shell and no interpretation of tar
+        # names by the privileged parent. Tar always remains ordinary user.
+        argv=opts+(['--compare','--file=-'] if compare else ['--create','--one-file-system','--file=-','.'])
+        report(0,total,False)
+        proc=subprocess.Popen(argv,cwd='/',env=ENV,user=user.pw_uid,group=user.pw_gid,
+                              extra_groups=os.getgrouplist(user.pw_name,user.pw_gid),pass_fds=(rootfd,),
+                              stdin=f if compare else subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL if compare else f,stderr=subprocess.DEVNULL)
+        try:
+            last=0
+            while proc.poll() is None:
+                time.sleep(.5)
+                current=count()
+                require(current>=last and (total is None or current<=total),'archive_counter')
+                if current!=last:
+                    report(current,total,False);last=current
+            require(proc.returncode==0,'archive_compare' if compare else 'archive_create')
+            if not compare:f.flush();os.fsync(f.fileno())
+            current=count()
+            require(current>=last and (total is None or current<=total),'archive_counter')
+            report(current,total if compare else current,True)
+        except BaseException:
+            # This exact child is owned by this transaction; never signal any
+            # process from the blocker list. No spinning orphan keeps data open.
+            if proc.poll() is None:
+                proc.terminate()
+                try:proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+            raise
 
 # Exact tree membership in addition to the GNU tar content/metadata comparison.
 # Limit resources (200,000 entries, 128 directory levels) and never log
@@ -503,7 +702,10 @@ def transaction(q,user,work,locks,e,reply_fd):
         require(stat.S_ISREG(os.fstat(lockfd).st_mode) and os.fstat(lockfd).st_uid==0,'lock_file')
         try:fcntl.flock(lockfd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError as exc:raise Refused('update_busy') from exc
-        dev=Device(q);rootfd=dev.open_root()
+        dev=Device(q);gate=BusyGate(dev,e,reply_fd)
+        # Do not keep a descriptor to the data volume while inspecting it.
+        gate.wait('before_backup')
+        rootfd=dev.open_root()
         try:
             require(mm(work.stat().st_dev) not in {q['major_minor'],*dev.parts},'backup_not_external')
             meta,ticket=metadata(rootfd,q)
@@ -520,15 +722,40 @@ def transaction(q,user,work,locks,e,reply_fd):
                 try:save_prefix(fd,old,q['old_size'],e);dev.check(fd=fd,mounted=True)
                 finally:os.close(fd);fd=None
             with e.step(6):
-                require(old.stat().st_size==q['old_size'] and normalized_digest(old)==q['old_sha256'],'old_image_sha')
+                token=_OBSERVER.set(e)
+                try:require(old.stat().st_size==q['old_size'] and normalized_digest(old)==q['old_sha256'],'old_image_sha')
+                finally:_OBSERVER.reset(token)
                 with old.open('rb') as f:entry=mbr_entry(f.read(SECTOR),q['data_start_sector'],q['capacity']//SECTOR)
                 patch_image(new,entry,q['data_start_sector'],q['capacity']//SECTOR)
-            with e.step(7):dev.check(mounted=True);tar_data(rootfd,backup,user)
+            with e.step(7):dev.check(mounted=True);tar_data(rootfd,backup,user,evidence=e)
             with e.step(8):
-                tar_data(rootfd,backup,user,compare=True);compare_inventory(rootfd,backup,user);sync_dir(work);dev.check(mounted=True);e.context(backup_verified=True)
+                tar_data(rootfd,backup,user,compare=True,evidence=e);compare_inventory(rootfd,backup,user);sync_dir(work);dev.check(mounted=True);e.context(backup_verified=True)
             with e.step(9):
                 require(metadata(rootfd,q)==(meta,ticket),'metadata_changed');sync_volume(rootfd)
-                os.close(rootfd);rootfd=None;mounted=False;dev.unmount(user)
+                os.close(rootfd);rootfd=None
+                def revalidate():
+                    # Preserve the existing archive only if every entry and
+                    # byte still matches; otherwise fail before any write.
+                    checkfd=dev.open_root()
+                    try:
+                        require(metadata(checkfd,q)==(meta,ticket),'metadata_changed')
+                        tar_data(checkfd,backup,user,compare=True,evidence=e)
+                        compare_inventory(checkfd,backup,user)
+                        sync_volume(checkfd);dev.check(mounted=True)
+                    finally:os.close(checkfd)
+                gate.wait('before_unmount',revalidate=revalidate)
+                for attempt in range(3):
+                    mounted=False
+                    try:
+                        dev.unmount(user,e)
+                    except (subprocess.CalledProcessError,subprocess.TimeoutExpired,Refused) as exc:
+                        if isinstance(exc,Refused) and str(exc)!='volume_busy':raise
+                        # A late race or unexpected daemon refusal may have
+                        # partially unmounted the USB. Do not retry blindly.
+                        dev.mount(user);mounted=True
+                        if attempt==2:raise Refused('unmount_retry_limit')
+                        gate.wait('before_unmount',pause=True,revalidate=revalidate)
+                    else:break
                 fd=dev.open_disk(writable=True)
                 compare_prefix(fd,old,q['old_size'],e,'Contrôle ancien amorçage exclusif')
                 dev.check(mounted=False,fd=fd)
@@ -556,7 +783,7 @@ def transaction(q,user,work,locks,e,reply_fd):
             if fd is not None:os.close(fd);fd=None
         rootfd=dev.open_root()
         try:
-            with e.step(13):tar_data(rootfd,backup,user,compare=True);compare_inventory(rootfd,backup,user);dev.check(mounted=True);e.context(data_verified=True)
+            with e.step(13):tar_data(rootfd,backup,user,compare=True,evidence=e);compare_inventory(rootfd,backup,user);dev.check(mounted=True);e.context(data_verified=True)
             with e.step(14):
                 require(metadata(rootfd,q)==(meta,ticket),'metadata_changed');set_metadata(rootfd,meta,q,user);dev.check(mounted=True)
                 current=read_json_fd(rootfd,('.vanwa-native.json',))

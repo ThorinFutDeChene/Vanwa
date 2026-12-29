@@ -188,22 +188,28 @@ class EntryAndTopologyTests(unittest.TestCase):
 
 
 class TransactionTests(unittest.TestCase):
-    def simulate(self,*,cancel=False,changed=False,flush_failure=False,tar_failure=False,remount_failure=False):
+    def simulate(self,*,cancel=False,changed=False,flush_failure=False,tar_failure=False,remount_failure=False,scans=None,replies=None,late_unmount=False,source_changed=False,busy_cancel=False):
         q=request();user=Mock(pw_uid=1000);steps=[];calls=[]
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d);root=p/'fake-data';root.mkdir();locks=p/'locks';locks.mkdir();work=p/'backup';work.mkdir()
+            p=Path(d);root=p/'fake-data';root.mkdir();(root/'certificate.pdf').write_bytes(b'certificate');(root/'journal.jsonl').write_bytes(b'journal');locks=p/'locks';locks.mkdir();work=p/'backup';work.mkdir()
             disk=p/'disk-fixture';disk.write_bytes(b'A'*q['capacity'])
             device=Mock();device.root=root;device.parts={};device.open_root.side_effect=lambda:os.open(root,os.O_DIRECTORY|os.O_RDONLY)
             device.open_disk.side_effect=lambda writable=False:os.open(disk,os.O_RDWR if writable else os.O_RDONLY)
             if remount_failure:device.mount.side_effect=OSError('fixture')
+            if late_unmount:device.unmount.side_effect=[h.subprocess.CalledProcessError(1,['fixture']),None]
             def check(**kwargs):
                 if changed and kwargs.get('fd') is not None and kwargs.get('mounted') is False:raise h.Refused('device_changed')
             device.check.side_effect=check
             t={'name':'new.iso','size':q['new_size'],'sha256':q['new_sha256']};meta={}
             def copy_iso(_,ticket,new,e):new.write_bytes(b'B'*ticket['size'])
-            def tar(_,backup,user,compare=False):
+            def tar(_,backup,user,compare=False,evidence=None):
                 if tar_failure:raise OSError('fixture')
-                if not compare:backup.write_bytes(b'fixture tar')
+                if not compare:
+                    calls.append('backup')
+                    backup.write_bytes(b'fixture tar')
+                else:
+                    calls.append('verify')
+                    if source_changed and calls.count('verify')>1:raise h.Refused('archive_compare')
             def ioctl(fd,code,*args):
                 if flush_failure and code==h.BLKFLSBUF:raise OSError('fixture')
                 calls.append(code);return 0
@@ -217,14 +223,17 @@ class TransactionTests(unittest.TestCase):
             import stat
             stat_is_regular=stat.S_ISREG
             out=io.StringIO()
-            with context_patches(h,device,t,meta,copy_iso,tar,ioctl, q, test_fstat, cancel):
+            with context_patches(h,device,t,meta,copy_iso,tar,ioctl, q, test_fstat, cancel),                  patch.object(h,'inspect_busy',side_effect=scans,return_value=('clear',[],False)),                  patch.object(h,'read_line',side_effect=replies):
                 e=h.Evidence(work,out,user.pw_uid)
                 try:
-                    if any((cancel,changed,flush_failure,tar_failure,remount_failure)):
+                    if any((cancel,changed,flush_failure,tar_failure,remount_failure,source_changed,busy_cancel)):
                         with self.assertRaises((h.Refused,OSError)):h.transaction(q,user,work,locks,e,0)
                     else:h.transaction(q,user,work,locks,e,0)
                     flags=dict(e.flags)
                 finally:e.close()
+            self.assertEqual((root/'certificate.pdf').read_bytes(),b'certificate')
+            self.assertEqual((root/'journal.jsonl').read_bytes(),b'journal')
+            calls=[x for x in calls if x in (h.BLKFLSBUF,h.BLKRRPART)] if not (scans or late_unmount) else calls
             actual=disk.read_bytes();written=actual[:q['new_size']]==b'B'*q['new_size'];bounded=actual[q['new_size']:]==b'A'*(q['capacity']-q['new_size'])
             self.assertTrue(bounded)
             rows=[json.loads(line) for line in out.getvalue().splitlines()]
@@ -246,11 +255,36 @@ class TransactionTests(unittest.TestCase):
     def test_remount_fail_not_success(self):
         flags,written,rows,calls,d=self.simulate(remount_failure=True);self.assertTrue(written);self.assertTrue(flags['readback_verified']);self.assertFalse(flags['data_verified'])
 
+    def test_initial_busy_cancel_never_saves_or_writes(self):
+        rows=[{'pid':17,'program':'bash','uid':1000,'user':'fixture','partition':'/dev/sda3','access':['cwd']}]
+        flags,written,events,calls,d=self.simulate(scans=[('busy',rows,False)],replies=[b'{"action":"cancel","scan_id":1}\n'],busy_cancel=True)
+        self.assertFalse(written);self.assertFalse(any(flags.values()));self.assertNotIn('backup',calls)
+        d.unmount.assert_not_called()
+        self.assertEqual([e['event'] for e in events],['busy_scan','busy_decision'])
+    def test_late_blocker_resolved_rechecks_before_write(self):
+        clear=('clear',[],False)
+        busy=('busy',[{'pid':23,'program':'caja','uid':1000,'user':'fixture','partition':'/dev/sda3','access':['fd']}],False)
+        scans=[clear,busy,clear,clear]
+        replies=[b'{"action":"retry","scan_id":2}\n',b'{"action":"continue","scan_id":3}\n']
+        flags,written,events,calls,d=self.simulate(scans=scans,replies=replies)
+        self.assertTrue(written);self.assertTrue(all(flags.values()));self.assertEqual(calls.count('backup'),1)
+        self.assertEqual(calls.count('verify'),3)
+        decisions=[e['action'] for e in events if e['event']=='busy_decision'];self.assertEqual(decisions,['retry','continue'])
+    def test_late_blocker_changed_source_refuses_without_write(self):
+        clear=('clear',[],False);busy=('unknown',[],True)
+        flags,written,events,calls,d=self.simulate(scans=[clear,busy,clear],replies=[b'{"action":"retry","scan_id":2}\n',b'{"action":"continue","scan_id":3}\n'],source_changed=True)
+        self.assertFalse(written);self.assertFalse(flags['write_started']);self.assertEqual(calls.count('backup'),1);d.unmount.assert_not_called()
+    def test_busy_race_at_unmount_retries_only_with_revalidation(self):
+        clear=('clear',[],False)
+        flags,written,events,calls,d=self.simulate(scans=[clear,clear,clear,clear],replies=[b'{"action":"continue","scan_id":3}\n'],late_unmount=True)
+        self.assertTrue(written);self.assertEqual(calls.count('backup'),1);self.assertEqual(calls.count('verify'),3)
+        self.assertEqual(d.unmount.call_count,2);self.assertEqual(d.mount.call_count,2)
+
 from contextlib import contextmanager, ExitStack
 @contextmanager
 def context_patches(h,device,t,meta,copy_iso,tar,ioctl,q,test_fstat,cancel):
     with ExitStack() as stack:
-        for name,value in [('Device',Mock(return_value=device)),('metadata',Mock(return_value=(meta,t))),
+        for name,value in [('Device',Mock(return_value=device)),('inspect_busy',Mock(return_value=('clear',[],False))),('metadata',Mock(return_value=(meta,t))),
                            ('verify_public_asset',Mock()),('copy_verified_iso',copy_iso),('tar_data',tar),
                            ('normalized_digest',Mock(return_value=q['old_sha256'])),('mbr_entry',Mock(return_value=b'fixture')),
                            ('patch_image',Mock()),('sync_volume',Mock()),('command',Mock()),('compare_inventory',Mock()),

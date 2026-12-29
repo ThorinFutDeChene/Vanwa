@@ -10,7 +10,7 @@ protocoles préservés. P08.5bis est un lot Manager et assistant Linux seul.
 Aucune nouvelle ISO ni STABLE. Pour le parcours graphique, un helper
 installé par un administrateur dans un emplacement protégé est requis ;
 aucune élévation de script utilisateur ou de code de la clé.
-La recette matérielle reste séparée.
+Le candidat REV2 ajoute une progression réelle téléchargement/préparation et un contrôle préventif des blocages de démontage. Qualification complète et publication restent à valider ; la recette matérielle reste séparée.
 
 ## Architecture
 

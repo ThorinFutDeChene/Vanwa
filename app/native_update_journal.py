@@ -173,7 +173,7 @@ class Journal:
         record={'schema':SCHEMA,'update_id':self.update_id,
                 'timestamp':datetime.now(timezone.utc).isoformat(),
                 'elapsed':round(now-self.start,3),'phase_elapsed':round(now-self.phase_started,3),
-                'event':event,'phase':self.phase,'label':('Espace, confirmation et authentification (graphique)' if self.phase==3 and self.context.get('interaction')=='graphical' else LABELS[self.phase]),
+                'event':event,'phase':self.phase,'label':(({1:'Compatibilité et ticket (SHA-256 différée à la copie)',3:'Espace, confirmation et authentification (graphique)'}.get(self.phase,LABELS[self.phase])) if self.context.get('interaction')=='graphical' else LABELS[self.phase]),
                 'completed':self.completed,'status':'running',**self.context,**details}
         return record
 

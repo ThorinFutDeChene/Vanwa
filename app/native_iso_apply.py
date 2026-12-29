@@ -63,7 +63,9 @@ def copy_iso(source,target):
             done+=written;progress(done,total)
         if done!=total:raise OSError('Taille de copie différente')
 
-def validate(root, ticket_name):
+def validate(root, ticket_name, *, verify_digest=True):
+    """Read-only ticket and geometry validation. Terminal verifies SHA here;
+    the graphical helper verifies while copying after privileged busy preflight."""
     if not re.fullmatch(r'Vanwa-v[0-9][0-9.dev-]*-amd64\.ticket\.json',ticket_name):
         raise ValueError('Ticket ISO non canonique')
     state=root/'.vanwa-updates';downloads=state/'downloads'
@@ -93,7 +95,7 @@ def validate(root, ticket_name):
     observer=_OBSERVER.get()
     if observer:observer.set_context(source_version=old,target_version=new,serial=meta['usb_serial'])
     iso=downloads/name
-    if iso.is_symlink() or not iso.is_file() or iso.stat().st_size!=size or digest(iso)!=ticket['sha256']:
+    if iso.is_symlink() or not iso.is_file() or iso.stat().st_size!=size or (verify_digest and digest(iso)!=ticket['sha256']):
         raise ValueError('ISO stagee non conforme au ticket')
     return meta,ticket,iso
 

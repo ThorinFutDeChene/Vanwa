@@ -58,9 +58,18 @@ def frames(req, outcome='success'):
     flags=dict.fromkeys(FLAGS,False)
     rows=[{'schema':1,'event':'authenticated'}]
     def emit(event,phase,**extra):rows.append({'schema':1,'event':event,'phase':phase,**flags,**extra})
+    emit('busy_scan',0,scan_id=1,stage='before_backup',state='clear',blockers=[],incomplete=False,waiting=False)
     for phase in range(4,15):
         emit('phase_start',phase,status='running')
-        metric={4:'Copie ISO',5:'Lecture ancien amorçage',9:'Contrôle ancien amorçage exclusif',10:'Écriture ISO',11:'Relecture ISO'}.get(phase)
+        if phase==9:
+            emit('busy_scan',9,scan_id=2,stage='before_unmount',state='clear',blockers=[],incomplete=False,waiting=False)
+            emit('unmount_attempt',9,partition='/dev/sdb3')
+            emit('unmount_result',9,partition='/dev/sdb3',returncode=0)
+        metric={4:'Copie ISO',5:'Lecture ancien amorçage',6:'SHA-256 ancien amorçage',9:'Contrôle ancien amorçage exclusif',10:'Écriture ISO',11:'Relecture ISO'}.get(phase)
+        if phase in (7,8,13):
+            archive_metric='Sauvegarde données (archive)' if phase==7 else 'Lecture archive pour comparaison'
+            emit('archive_progress',phase,metric=archive_metric,bytes_done=0,bytes_total=None if phase==7 else 512,finished=False)
+            emit('archive_progress',phase,metric=archive_metric,bytes_done=512,bytes_total=512,finished=True)
         if phase==10:
             flags['write_started']=True;emit('context',phase)
         if metric:
@@ -308,6 +317,45 @@ class ControllerTests(ControllerFixture,unittest.TestCase):
 
 
 
+    def test_graphical_blocker_retry_then_continue_only_clear(self):
+        def mutate(events):
+            initial=events[1]
+            row={'pid':17,'uid':1000,'user':'fixture','program':'bash','partition':'/dev/sdb3','access':['cwd']}
+            busy={**initial,'state':'busy','blockers':[row],'waiting':True}
+            decision={k:v for k,v in initial.items() if k not in ('state','blockers','incomplete','waiting')}
+            decision['event']='busy_decision'
+            events[1:2]=[busy,{**decision,'action':'retry'},
+                         {**initial,'scan_id':2,'waiting':True},
+                         {**decision,'scan_id':2,'action':'continue'},
+                         {**initial,'scan_id':3}]
+            for e in events:
+                if e.get('event')=='busy_scan' and e.get('phase')==9:e['scan_id']=4
+        c=self.make_controller(mutate=mutate);self.start();c.confirm()
+        self.wait(lambda:c.snapshot()['state']=='blocked')
+        self.assertFalse(c.busy_reply('continue'))
+        self.assertTrue(c.busy_reply('retry'))
+        self.wait(lambda:c.snapshot()['state']=='blocked' and c.snapshot()['busy_scan']['scan_id']==2)
+        self.assertTrue(c.busy_reply('continue'))
+        model=self.finish()
+        self.assertEqual(model.terminal,'SUCCÈS')
+        self.assertEqual(self.proc.stdin.frames,[c.request,{'action':'retry','scan_id':1},{'action':'continue','scan_id':2},{'action':'write'}])
+        self.assertIn('busy_record',c.journal.path.read_text())
+    def test_graphical_blocker_cancel_never_writes(self):
+        def mutate(events):
+            initial=events[1]
+            blocker={**initial,'state':'unknown','waiting':True,'incomplete':True}
+            decision={k:v for k,v in initial.items() if k not in ('state','blockers','incomplete','waiting')}
+            decision.update(event='busy_decision',action='cancel')
+            final={**events[-1],'phase':0,'status':'cancelled','cause':'cancelled','code':2,**dict.fromkeys(FLAGS,False)}
+            events[:]=[events[0],blocker,decision,final]
+        c=self.make_controller(mutate=mutate);self.start();c.confirm()
+        self.wait(lambda:c.snapshot()['state']=='blocked')
+        self.proc.wait.return_value=2
+        self.assertTrue(c.cancel())
+        model=self.finish();self.assertEqual(model.terminal,'ANNULÉ')
+        self.assertEqual(self.proc.stdin.frames,[c.request,{'action':'cancel','scan_id':1}])
+        self.assertFalse(c.write_authorized)
+
 @unittest.skipUnless(os.name=='posix','Linux host handoff')
 class HandoffTests(unittest.TestCase):
     def test_private_snapshot_and_tamper(self):
@@ -435,6 +483,36 @@ class RealGraphicalISO(ControllerFixture,unittest.TestCase):
             win.destroy()
 
 
+    def test_graphical_blocker_visible_buttons_on_x11(self):
+        import tkinter as tk
+        def mutate(events):
+            initial=events[1]
+            row={'pid':17,'uid':1000,'user':'fixture','program':'bash','partition':'/dev/sdb3','access':['cwd']}
+            busy={**initial,'state':'busy','blockers':[row],'waiting':True}
+            decision={k:v for k,v in initial.items() if k not in ('state','blockers','incomplete','waiting')}
+            decision.update(event='busy_decision',action='cancel')
+            final={**events[-1],'phase':0,'status':'cancelled','cause':'cancelled','code':2,**dict.fromkeys(FLAGS,False)}
+            events[:]=[events[0],busy,decision,final]
+        c=self.make_controller(mutate=mutate)
+        win=tk.Tk()
+        try:
+            view=graph.GraphicalWindow(win,c);self.start()
+            c.confirm()
+            deadline=time.monotonic()+5
+            while 'EN PAUSE' not in view.heading.get() and time.monotonic()<deadline:win.update();time.sleep(.02)
+            self.assertIn('EN PAUSE',view.heading.get())
+            self.assertIn('bash (PID 17',view.busy_text.get('1.0','end'))
+            self.assertIn('/dev/sdb3',view.busy_text.get('1.0','end'))
+            self.assertEqual(str(view.retry_busy_button['state']),'normal')
+            self.assertEqual(str(view.continue_busy_button['state']),'disabled')
+            self.proc.wait.return_value=2;view.cancel_button.invoke()
+            deadline=time.monotonic()+5
+            while not view.final and time.monotonic()<deadline:win.update();time.sleep(.02)
+            self.assertTrue(view.final);self.assertIn('ANNULÉ',view.heading.get())
+        finally:
+            c.cancel();self.thread.join(3);view.stop.set();win.destroy()
+
+
 @unittest.skipUnless(os.name=='posix' and os.environ.get('DISPLAY'),'Requires graphical X11 qualification')
 class RealManagerEntry(unittest.TestCase):
     def test_real_graphical_manager_handoff_success_and_failure(self):
@@ -453,8 +531,7 @@ class RealManagerEntry(unittest.TestCase):
                     deadline=time.monotonic()+5
                     while not predicate() and time.monotonic()<deadline:win.update();time.sleep(.02)
                     self.assertTrue(predicate())
-                with patch.object(update_view,'download_asset',return_value=iso), \
-                        patch('native_update_ticket.save_ticket'), \
+                with patch.object(update_view,'execute_preparation',return_value=('iso',iso)), \
                         patch.object(graph,'start_handoff',side_effect=graph.GraphicalUnavailable('Paquet hôte absent')) as launch, \
                         patch.object(update_view.messagebox,'showerror') as error, \
                         patch.object(update_view.messagebox,'askyesno') as extra_consent:

@@ -39,7 +39,7 @@ class ReadFirstTests(unittest.TestCase):
         started=threading.Event();release=threading.Event();finished=threading.Event()
         current={'manager':'0.1.0-dev5','iso':'0.1.0-dev4'}
         candidate=Candidate('manager','0.1.0-dev6','v0.1.0-dev6','fixture.zip',512,'a'*64,'https://github.com')
-        def check(*args):
+        def check(*args,**kwargs):
             started.set()
             try:
                 if not release.wait(5):raise TimeoutError('fixture')
@@ -49,7 +49,7 @@ class ReadFirstTests(unittest.TestCase):
         window=Mock()
         status=Mock()
         # Real UpdatePanel thread and queue; only Tk widgets are substituted (no display).
-        with patch('update_view.tk.StringVar',return_value=status),patch('update_view.ttk.Label'),patch('update_view.check_updates',side_effect=check),patch('update_view.messagebox.showerror') as error,patch('update_view.download_asset') as download,patch('update_view.activate') as activate:
+        with patch('update_view.tk.StringVar',return_value=status),patch('update_view.ttk.Label'),patch('update_service.check_updates',side_effect=check),patch('update_preparation.state_base',return_value=base/'journal'),patch('update_view.messagebox.showerror') as error,patch('update_service.download_asset') as download,patch('portable_update.activate') as activate:
             panel=UpdatePanel(window,root)
             try:
                 panel.start_check()

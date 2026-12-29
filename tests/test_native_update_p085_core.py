@@ -53,6 +53,9 @@ class JournalTests(unittest.TestCase):
         self.assertNotEqual(a.update_id,b.update_id)
     def test_insecure_directory_rejected(self):
         self.base.mkdir(mode=0o755)
+        # Reproduce an insecure directory even under the private recipe umask.
+        self.base.chmod(0o755)
+        self.assertEqual(self.base.stat().st_mode & 0o777, 0o755)
         with self.assertRaises(JournalUnavailable):Journal(self.base,terminal=False)
     def test_no_write_without_durable_intent(self):
         j=self.journal()

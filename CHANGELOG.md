@@ -6,6 +6,9 @@
 - Separate trusted host helper, no privilege escalation of the portable code.
 - DEV11 ISO and erasure engines unchanged; Linux graphical path, Windows check/download.
 - Explicit legacy terminal fallback; physical receipt remains separate.
+- REV2: measured Manager and ISO transfer/preparation, cooperative cancellation and durable host evidence.
+- Preventive device-busy detection, graphical retry/cancel and tightly guarded unmount retry; never force unmount or stop other processes.
+- Local qualification and exact-runtime candidate assembly without triggering GitHub Actions. Publication remains withheld pending qualification.
 
 ## 0.1.0-dev11 — P08.7 (development candidate)
 

@@ -322,7 +322,8 @@ def await_handoff(config, stream, *, timeout=HANDOFF_TIMEOUT):
 
 
 def prepare_request(root,ticket_name,journal):
-    """Same read-only validation as terminal flow, before asking consent."""
+    """Validate structure without a long read; helper verifies SHA in phase 4.
+    This keeps privileged busy preflight ahead of long hashing/saving."""
     import native_iso_apply as native
     token=native._OBSERVER.set(journal)
     try:
@@ -330,7 +331,7 @@ def prepare_request(root,ticket_name,journal):
             if (not str(root).startswith(('/run/media/','/media/')) or len(str(root))>512
                     or any(not c.isprintable() for c in str(root))):
                 raise ValueError('Le mode graphique exige un montage natif sous /run/media ou /media.')
-            meta,ticket,_=native.validate(root,ticket_name)
+            meta,ticket,_=native.validate(root,ticket_name,verify_digest=False)
         with journal.step(2):
             native.verify_public_asset(ticket)
             dev,part,check=native.identify(root,meta)
@@ -375,6 +376,7 @@ def confirmation_text(request):
             f"Sauvegarde externe : {backup_path(request)}\n\n"
             "La zone d’amorçage sera remplacée, sans formatage de VANWA_DATA. "
             "Les données, rapports et journaux seront sauvegardés et comparés.\n"
+            "Après authentification : contrôle des applications bloquantes, puis vérification SHA-256 réelle. "
             "Une authentification système sécurisée sera demandée. "
             "Aucun mot de passe n’est recueilli par Vanwa.\n\n"
             "Confirmer la mise à jour de ce seul support ?")
@@ -406,15 +408,115 @@ def read_authentication(proc,cancelled,timeout=AUTH_TIMEOUT):
 def _remote_event(event):
     fields={'phase_start':{'status'}, 'phase_end':{'status'},
             'progress':{'metric','bytes_done','bytes_total'}, 'context':set(),
-            'ready':set(), 'result':{'status','code','cause','backup_path'}}
+            'ready':set(), 'result':{'status','code','cause','backup_path'},
+            'busy_scan':{'scan_id','stage','state','blockers','incomplete','waiting'},
+            'busy_decision':{'scan_id','stage','action'},
+            'unmount_attempt':{'partition'}, 'unmount_result':{'partition','returncode'},
+            'archive_progress':{'metric','bytes_done','bytes_total','finished'}}
     if (not isinstance(event,dict) or event.get('schema')!=1
             or type(event.get('schema')) is not int or event.get('event') not in fields
             or type(event.get('phase')) is not int or event['phase'] not in range(0,15)
             or set(event)!={'schema','event','phase',*FLAGS}|fields[event['event']]
             or any(type(event[k]) is not bool for k in FLAGS)
-            or event['phase']==0 and event['event']!='result'):
+            or event['phase']==0 and event['event'] not in ('result','busy_scan','busy_decision')):
         raise ProtocolError('Événement privilégié invalide')
+    kind=event['event']
+    def invalid():raise ProtocolError('Diagnostic de démontage invalide')
+    if kind in ('busy_scan','busy_decision'):
+        if (type(event['scan_id']) is not int or not 1<=event['scan_id']<=20
+                or (event['stage'],event['phase']) not in (('before_backup',0),('before_unmount',9))):invalid()
+    if kind=='busy_scan':
+        if (event['state'] not in ('clear','busy','unknown') or type(event['waiting']) is not bool
+                or type(event['incomplete']) is not bool or not isinstance(event['blockers'],list)
+                or len(event['blockers'])>10):invalid()
+        for row in event['blockers']:
+            if (not isinstance(row,dict) or set(row)!={'pid','uid','program','user','partition','access'}
+                    or type(row['pid']) is not int or not 1<=row['pid']<=2**31
+                    or type(row['uid']) is not int or not 0<=row['uid']<=2**32-1
+                    or any(not isinstance(row[k],str) or not re.fullmatch(r'[A-Za-z0-9_.+ ?-]{1,64}',row[k]) for k in ('program','user'))
+                    or not isinstance(row['partition'],str) or not re.fullmatch(r'/dev/sd[a-z]+[123]?',row['partition'])
+                    or not isinstance(row['access'],list) or not row['access']
+                    or row['access']!=[a for a in ('cwd','root','exe','fd','mmap','namespace') if a in row['access']]):invalid()
+        expected='busy' if event['blockers'] else 'unknown' if event['incomplete'] else 'clear'
+        if event['state']!=expected or expected!='clear' and not event['waiting']:invalid()
+    if kind=='busy_decision' and event['action'] not in ('retry','continue','cancel'):invalid()
+    if kind in ('unmount_attempt','unmount_result'):
+        if event['phase']!=9 or not isinstance(event['partition'],str) or not re.fullmatch(r'/dev/sd[a-z]+[123]',event['partition']):invalid()
+        if kind=='unmount_result' and (type(event['returncode']) is not int or not -255<=event['returncode']<=255):invalid()
+    if kind=='archive_progress':
+        expected={7:'Sauvegarde données (archive)',8:'Lecture archive pour comparaison',9:'Lecture archive pour comparaison',13:'Lecture archive pour comparaison'}
+        total=event['bytes_total'];done=event['bytes_done']
+        if (event['phase'] not in expected or event['metric']!=expected[event['phase']] or type(done) is not int or not 0<=done<2**64
+                or type(event['finished']) is not bool
+                or total is None and (event['phase']!=7 or event['finished'])
+                or total is not None and (type(total) is not int or not 0<total<2**64 or not done<=total)
+                or event['phase']==7 and (event['finished']!=(total is not None) or event['finished'] and done!=total)
+                or event['finished'] and done==0):invalid()
     return event
+
+
+class BusyTrace:
+    """Check busy-dialog and ordinary-unmount protocol in live and durable proof."""
+    def __init__(self):
+        self.scan_id=0;self.waiting=None;self.next_scan=None;self.next_wait=False;self.clear=set();self.attempt=None
+        self.cancelled=False;self.unmount_failed=False;self.unmounted=set()
+    def add(self,e):
+        kind=e['event']
+        def invalid():raise ProtocolError('Séquence de démontage incohérente')
+        if kind=='busy_scan':
+            stage=e['stage']
+            if (self.cancelled or self.waiting or self.attempt or e['scan_id']!=self.scan_id+1
+                    or self.next_scan is not None and self.next_scan!=stage
+                    or self.next_wait and not e['waiting']):invalid()
+            self.scan_id=e['scan_id'];self.next_scan=None;self.next_wait=False;self.clear.discard(stage)
+            if e['waiting']:self.waiting=e
+            elif e['state']=='clear':
+                self.clear.add(stage)
+                if stage=='before_unmount':self.unmount_failed=False;self.unmounted.clear()
+            else:invalid()
+        elif kind=='busy_decision':
+            if (self.waiting is None or self.waiting['scan_id']!=e['scan_id'] or self.waiting['stage']!=e['stage']
+                    or e['action']=='continue' and self.waiting['state']!='clear'):invalid()
+            self.waiting=None
+            if e['action']=='cancel':self.cancelled=True
+            else:self.next_scan=e['stage'];self.next_wait=e['action']=='retry'
+        elif kind=='unmount_attempt':
+            if self.attempt or self.waiting or self.next_scan or self.unmount_failed or 'before_unmount' not in self.clear:invalid()
+            self.attempt=e['partition']
+        elif kind=='unmount_result':
+            if self.attempt!=e['partition']:invalid()
+            self.attempt=None
+            if e['returncode']!=0:
+                self.unmount_failed=True;self.clear.discard('before_unmount')
+            else:self.unmounted.add(e['partition'])
+        elif kind=='phase_start' and e['phase']==4:
+            if self.waiting or self.next_scan or 'before_backup' not in self.clear:invalid()
+        elif kind in ('phase_end','ready') and e['phase']==9:
+            if self.cancelled or self.waiting or self.next_scan or self.attempt or self.unmount_failed or 'before_unmount' not in self.clear or not any(p.endswith('3') for p in self.unmounted):invalid()
+
+
+class ArchiveTrace:
+    """Track actual archive transfer and its successful return, never infer comparison success from offset."""
+    def __init__(self):
+        self.samples={}
+
+    def add(self,e):
+        phase=e['phase'];kind=e['event']
+        def invalid():raise ProtocolError('Séquence de mesure d’archive incohérente')
+        if kind=='archive_progress':
+            previous=self.samples.get(phase)
+            if previous is None or previous['finished']:
+                # A second phase-9 comparison is possible after a new hold.
+                if previous is not None and phase!=9:invalid()
+                if e['finished'] or e['bytes_done']!=0:invalid()
+            else:
+                if e['bytes_done']<previous['bytes_done']:invalid()
+                if phase!=7 and previous['bytes_total']!=e['bytes_total']:invalid()
+                if phase==7 and not e['finished'] and e['bytes_total'] is not None:invalid()
+            self.samples[phase]=e
+        elif kind=='phase_end':
+            if phase in (7,8,13) and not self.samples.get(phase,{}).get('finished',False):invalid()
+            if phase==9 and phase in self.samples and not self.samples[phase]['finished']:invalid()
 
 
 def _root_proof_file(path, limit):
@@ -453,16 +555,24 @@ def verify_privileged_result(request, *, reader=_root_proof_file):
     if not data.endswith(b'\n'):
         raise ProtocolError('Journal privilégié incomplet')
     current=3;active=False;ready=False
+    busy=BusyTrace();archive=ArchiveTrace()
     flags=dict.fromkeys(FLAGS,False)
     final=None
     counters={}
-    measurable={4:('Copie ISO',request['new_size']),5:('Lecture ancien amorçage',request['old_size']),
+    measurable={4:('Copie ISO',request['new_size']),5:('Lecture ancien amorçage',request['old_size']),6:('SHA-256 ancien amorçage',request['old_size']),
                 9:('Contrôle ancien amorçage exclusif',request['old_size']),10:('Écriture ISO',request['new_size']),
                 11:('Relecture ISO',request['new_size'])}
     for line in data.splitlines():
         if len(line)>MAX_MESSAGE or final is not None:
             raise ProtocolError('Journal privilégié non canonique')
         e=_remote_event(json.loads(line));kind=e['event'];phase=e['phase']
+        busy.add(e);archive.add(e)
+        if kind in ('busy_scan','busy_decision') and (phase==0 and (active or current!=3) or phase==9 and (not active or current!=9)):
+            raise ProtocolError('Diagnostic de démontage hors phase')
+        if kind=='archive_progress' and (not active or current!=phase):
+            raise ProtocolError('Mesure archive hors phase')
+        if kind in ('unmount_attempt','unmount_result') and (not active or current!=9):
+            raise ProtocolError('Démontage hors phase')
         if kind!='context' and any(e[k]!=flags[k] for k in FLAGS):
             raise ProtocolError('Preuves privilégiées incohérentes')
         if kind=='phase_start':
@@ -556,6 +666,18 @@ class GraphicalController:
         self.wait_started=None
         self.space_required=None
         self.space_available=None
+        self.busy_scan=None
+        self.busy_action=None
+        self.busy_signal=threading.Event()
+        self.archive_sample=None
+
+    def busy_reply(self,action):
+        with self.lock:
+            if (self.state!='blocked' or self.busy_scan is None or self.busy_action is not None
+                    or self.cancelled.is_set() or action not in ('retry','continue')
+                    or action=='continue' and self.busy_scan['state']!='clear'):
+                return False
+            self.busy_action=action;self.busy_signal.set();return True
 
     def confirm(self):
         with self.lock:
@@ -569,7 +691,7 @@ class GraphicalController:
         with self.lock:
             if self.done or self.write_authorized:
                 return False
-            self.cancelled.set();self.decision.set()
+            self.cancelled.set();self.decision.set();self.busy_signal.set()
             return True
 
     def snapshot(self):
@@ -579,7 +701,9 @@ class GraphicalController:
                         write_authorized=self.write_authorized,done=self.done,
                         journal_path=self.journal.path if self.journal is not None else None,
                         error=self.error,result=self.result,wait_total=self.wait_total,
-                        wait_started=self.wait_started,space_required=self.space_required,space_available=self.space_available)
+                        wait_started=self.wait_started,space_required=self.space_required,space_available=self.space_available,
+                        busy_scan=copy.deepcopy(self.busy_scan),busy_action=self.busy_action,
+                        archive_sample=copy.deepcopy(self.archive_sample))
 
     def state_change(self,state, *, waiting=False):
         with self.lock:
@@ -648,6 +772,7 @@ class GraphicalController:
         active=None
         flags={key:False for key in FLAGS}
         ready_seen=False
+        busy=BusyTrace();archive=ArchiveTrace()
         sent_cancel=False
         terminal=None
         event=first
@@ -655,6 +780,7 @@ class GraphicalController:
             while event is not None:
                 e=_remote_event(event)
                 kind,phase=e['event'],e['phase']
+                busy.add(e);archive.add(e)
                 if terminal is not None:
                     raise ProtocolError('Événement après résultat privilégié')
                 if kind!='context' and any(e[k]!=flags[k] for k in FLAGS):
@@ -665,6 +791,7 @@ class GraphicalController:
                             or (phase>=10 and not self.write_authorized)):
                         raise ProtocolError('Ordre des phases privilégiées incohérent')
                     active=journal.step(phase);active.__enter__()
+                    with self.lock:self.archive_sample=None
                 elif kind=='phase_end':
                     if (active is None or phase!=journal.phase or e.get('status')!='success'):
                         raise ProtocolError('Fin de phase privilégiée incohérente')
@@ -675,12 +802,14 @@ class GraphicalController:
                             or (metric,total) != {
                                 4:('Copie ISO',self.request['new_size']),
                                 5:('Lecture ancien amorçage',self.request['old_size']),
+                                6:('SHA-256 ancien amorçage',self.request['old_size']),
                                 9:('Contrôle ancien amorçage exclusif',self.request['old_size']),
                                 10:('Écriture ISO',self.request['new_size']),
                                 11:('Relecture ISO',self.request['new_size']),
                             }.get(phase)
                             or type(done) is not int or type(total) is not int or not 0<=done<=total):
                         raise ProtocolError('Compteurs privilégiés invalides')
+                    with self.lock:self.archive_sample=None
                     journal.progress(metric,done,total)
                 elif kind=='context':
                     if active is None or phase!=journal.phase:
@@ -698,6 +827,50 @@ class GraphicalController:
                     # Local write intent remains set even if a later helper
                     # fails before its first byte; never downgrade uncertainty.
                     journal.set_context(**{k:v for k,v in changes.items() if k!='write_started'})
+                elif kind=='archive_progress':
+                    if active is None or journal.phase!=phase:
+                        raise ProtocolError('Mesure archive hors phase')
+                    journal.emit('context',durable=e['finished'],archive_record=e)
+                    now=time.monotonic()
+                    with self.lock:
+                        previous=self.archive_sample
+                        if previous and not previous['finished']:
+                            if e['bytes_done']<previous['bytes_done'] or e['metric']!=previous['metric']:
+                                raise ProtocolError('Compteurs archive non monotones')
+                        rate=None
+                        if (previous and previous['metric']==e['metric'] and not previous['finished']
+                                and e['bytes_done']>previous['bytes_done'] and now>previous['sample_time']):
+                            rate=(e['bytes_done']-previous['bytes_done'])/(now-previous['sample_time'])
+                        self.archive_sample={**e,'rate':rate,'sample_time':now}
+                elif kind=='busy_scan':
+                    if (phase==0 and (journal.completed!=3 or active is not None)
+                            or phase==9 and (active is None or journal.phase!=9)):
+                        raise ProtocolError('Diagnostic de démontage hors phase')
+                    journal.emit('context',durable=True,busy_record=e)
+                    if e['waiting']:
+                        with self.lock:
+                            self.busy_scan=e;self.busy_action=None;self.busy_signal.clear()
+                            if self.cancelled.is_set():self.busy_signal.set()
+                        self.state_change('blocked',waiting=True)
+                        # Helper timeout is bounded at 300 s. End our waiting
+                        # slightly earlier, offering a safe explicit cancel.
+                        signalled=self.busy_signal.wait(295)
+                        with self.lock:
+                            action='cancel' if self.cancelled.is_set() or not signalled else self.busy_action
+                            self.busy_action=action
+                        if action not in ('cancel','retry','continue'):
+                            raise ProtocolError('Décision de démontage invalide')
+                        _write_message(proc.stdin,{'action':action,'scan_id':e['scan_id']})
+                        self.state_change('cancelling' if action=='cancel' else 'processing')
+                elif kind=='busy_decision':
+                    if self.busy_scan is None or e['scan_id']!=self.busy_scan['scan_id'] or e['action']!=self.busy_action:
+                        raise ProtocolError('Décision de démontage non confirmée')
+                    journal.emit('context',durable=True,busy_record=e)
+                    with self.lock:self.busy_scan=None;self.busy_action=None
+                elif kind in ('unmount_attempt','unmount_result'):
+                    if active is None or journal.phase!=9:
+                        raise ProtocolError('Démontage hors phase')
+                    journal.emit('context',durable=True,busy_record=e)
                 elif kind=='ready':
                     if (ready_seen or active is not None or phase!=9 or journal.completed!=9
                             or not flags['backup_verified'] or flags['write_started']):
@@ -896,6 +1069,7 @@ class GraphicalWindow:
         self.privileged_path=None
         self.independent_verified=False
         self.request=None
+        self.rendered_busy_scan=None
         self.actions=Queue()
         self.window.title('Vanwa — Assistant graphique de mise à jour ISO')
         self.window.configure(bg='#171B22')
@@ -932,10 +1106,19 @@ class GraphicalWindow:
         buttons=ttk.Frame(frame,style='Vanwa.TFrame');buttons.pack(fill='x',pady=8)
         self.confirm_button=ttk.Button(buttons,text='Confirmer la mise à jour',style='Vanwa.TButton',state='disabled',command=self.confirm)
         self.confirm_button.pack(side='left',padx=4)
-        self.cancel_button=ttk.Button(buttons,text='Annuler',style='Vanwa.TButton',command=self.cancel)
+        self.retry_busy_button=ttk.Button(buttons,text='Vérifier à nouveau',style='Vanwa.TButton',state='disabled',
+                                          command=lambda:self.controller.busy_reply('retry'))
+        self.continue_busy_button=ttk.Button(buttons,text='Continuer',style='Vanwa.TButton',state='disabled',
+                                             command=lambda:self.controller.busy_reply('continue'))
+        self.cancel_button=ttk.Button(buttons,text='Annuler la mise à jour',style='Vanwa.TButton',command=self.cancel)
         self.cancel_button.pack(side='left',padx=4)
         self.close_button=ttk.Button(buttons,text='Fermer',style='Vanwa.TButton',state='disabled',command=self.close)
         self.close_button.pack(side='right',padx=4)
+        self.busy_frame=ttk.Frame(frame,style='Vanwa.TFrame')
+        self.busy_text=tk.Text(self.busy_frame,height=6,wrap='word',bg='#303844',fg='#F2F1EE',state='disabled')
+        scroll=ttk.Scrollbar(self.busy_frame,orient='vertical',command=self.busy_text.yview)
+        self.busy_text.configure(yscrollcommand=scroll.set)
+        self.busy_text.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
         outputs=ttk.Frame(frame,style='Vanwa.TFrame');outputs.pack(fill='x')
         self.view_button=ttk.Button(outputs,text='Consulter le journal',style='Vanwa.TButton',state='disabled',command=self.view_journal)
         self.view_button.pack(side='left',padx=4)
@@ -1006,6 +1189,11 @@ class GraphicalWindow:
 
     def _render(self,state,model,usable):
         from native_update_progress import UNKNOWN, result_summary, _format_duration
+        self.retry_busy_button.configure(state='disabled');self.continue_busy_button.configure(state='disabled')
+        if state['state']!='blocked':
+            self.retry_busy_button.pack_forget();self.continue_busy_button.pack_forget()
+            self.busy_frame.pack_forget()
+            self.rendered_busy_scan=None
         self.request=state['request'];self.journal_path=state['journal_path'];self.privileged_path=state.get('privileged_path');self.independent_verified=state.get('independent_verified',False);self.previous_reopen=state.get('previous_reopen',False)
         event=model.event if model else {}
         now=time.monotonic()
@@ -1070,6 +1258,29 @@ class GraphicalWindow:
                              if required is not None and available is not None else 'Espace hôte à vérifier par l’assistant privilégié.')
             self._waiting_bar()
             self.activity.set('Aucune opération privilégiée ; choisir Confirmer ou Annuler.')
+        elif phase=='blocked':
+            scan=state['busy_scan']
+            self.heading.set('MISE À JOUR EN PAUSE — contrôle du démontage')
+            self._waiting_bar()
+            self.counter.set('Aucune écriture lancée. Fermez normalement les applications concernées, puis vérifiez à nouveau.')
+            text=[]
+            access_names={'cwd':'répertoire de travail','root':'racine du processus','exe':'exécutable',
+                          'fd':'fichier ouvert','mmap':'fichier en mémoire','namespace':'autre espace de montage'}
+            for row in scan['blockers']:
+                text.append(f"{row['program']} (PID {row['pid']}, {row['user']} / UID {row['uid']}) — {row['partition']} : "+', '.join(access_names[a] for a in row['access']))
+            if scan['incomplete']:text.append('Diagnostic incomplet : autres accès potentiels ; aucun passage en écriture possible.')
+            if not text:text.append('Aucun processus bloquant observé. Continuer déclenchera une nouvelle vérification.')
+            if self.rendered_busy_scan!=scan['scan_id']:
+                self.busy_text.configure(state='normal');self.busy_text.delete('1.0','end')
+                self.busy_text.insert('1.0','\n'.join(text));self.busy_text.configure(state='disabled')
+                self.rendered_busy_scan=scan['scan_id']
+            if not self.busy_frame.winfo_manager():self.busy_frame.pack(fill='x',pady=4)
+            self.activity.set('Pour un terminal, quittez le dossier de la clé ou fermez le terminal. Pour un gestionnaire de fichiers ou un document, fermez la fenêtre ou le document concerné. N’interrompez aucun processus système.')
+            enabled=not state['cancel_requested'] and state['busy_action'] is None
+            if not self.retry_busy_button.winfo_manager():
+                self.retry_busy_button.pack(side='left',padx=4);self.continue_busy_button.pack(side='left',padx=4)
+            self.retry_busy_button.configure(state='normal' if enabled else 'disabled')
+            self.continue_busy_button.configure(state='normal' if enabled and scan['state']=='clear' else 'disabled')
         elif phase=='authentication':
             self.heading.set('EN ATTENTE D’AUTHENTIFICATION SYSTÈME')
             self.counter.set('Aucun octet écrit. Le dialogue natif du système demande éventuellement un mot de passe.')
@@ -1077,24 +1288,41 @@ class GraphicalWindow:
         elif phase in ('handoff','preflight'):
             self.heading.set('TRANSFERT DE L’ASSISTANT' if phase=='handoff' else 'VÉRIFICATIONS AVANT ÉCRITURE')
             self.activity.set('Aucune écriture lancée.')
-            self._show_measured(model)
+            self._show_measured(model,state.get('archive_sample'))
         else:
             self.heading.set('EN COURS — aucune fermeture dangereuse' if state['write_authorized'] else 'EN COURS — sauvegardes et contrôles')
-            self._show_measured(model)
+            self._show_measured(model,state.get('archive_sample'))
             self.activity.set('Écriture autorisée : annulation indisponible ; ne pas interrompre.'
                               if state['write_authorized'] else 'Annulation possible avant l’autorisation d’écriture.')
         if state['cancel_requested']:
             self.activity.set('Annulation demandée ; attendre le retour sûr. Annuler aussi le dialogue système si présent.')
 
-    def _show_measured(self,model):
-        if model and model.counter:
+    def _show_measured(self,model,archive_sample=None):
+        if archive_sample and model and model.event.get('phase')==archive_sample['phase']:
+            sample=archive_sample
+            done,total=sample['bytes_done'],sample['bytes_total']
+            rate=sample['rate'] if time.monotonic()-sample['sample_time']<=5 else None
+            if sample['finished']:
+                self.phase_bar.configure(mode='indeterminate');self.phase_bar.start(70)
+                self.counter.set(f"{sample['metric']} : {done:,} octets. Transfert terminé ; contrôles restants (activité non quantifiable).")
+            elif total:
+                self.phase_bar.stop();self.phase_bar.configure(mode='determinate',value=min(99.9,100*done/total))
+                detail=f"Débit mesuré : {rate/1024**2:.1f} Mio/s | Estimation lecture : {max(0,(total-done)/rate):.0f} s" if rate else 'Débit/estimation indisponibles'
+                self.counter.set(f"{sample['metric']} : {done:,} / {total:,} octets — {detail}")
+            else:
+                self.phase_bar.configure(mode='indeterminate')
+                self.phase_bar.start(70)
+                detail=f"Débit mesuré : {rate/1024**2:.1f} Mio/s" if rate else 'Débit indisponible'
+                self.counter.set(f"{sample['metric']} : {done:,} octets — total inconnu avant création — {detail}")
+        elif model and model.counter:
             done,total=model.counter
             self.phase_bar.stop();self.phase_bar.configure(mode='determinate',value=min(99.9,done/total*100))
             self.counter.set(f"{model.metric or 'Compteur mesuré'} : {done:,} / {total:,} octets\n{model.transfer_text()}")
         else:
             # Unknown length is not presented as any percentage. The phase and
             # journal heartbeat are evidence of activity, not an I/O measure.
-            self._waiting_bar();self.counter.set('Compteur indisponible pour cette phase (aucune estimation inventée).')
+            self.phase_bar.configure(mode='indeterminate');self.phase_bar.start(70)
+            self.counter.set('Activité en cours ; compteur indisponible pour cette phase (aucune estimation inventée).')
 
     def poll(self):
         try:

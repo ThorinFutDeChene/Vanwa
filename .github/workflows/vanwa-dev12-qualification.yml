@@ -1,6 +1,6 @@
 name: Vanwa DEV12 qualification and release
-# REV2 user scope: qualification/publication on hold until transfer
-# progress for both components is integrated. Re-enable push only then.
+# Qualification/publication remains manually gated for DEV12 REV2.
+# Keep push disabled until local and native acceptance gates are satisfied.
 on:
   workflow_dispatch:
 permissions:
@@ -34,7 +34,7 @@ jobs:
           import os, pathlib, re
           text = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'qualification.log').read_text()
           m = re.search(r'^Ran (\d+) tests ', text, re.M)
-          assert m and int(m[1]) == 1758, 'Complete suite including P08.5bis tests required'
+          assert m and int(m[1]) == 1789, 'Complete suite including P08.5bis tests required'
           PYCODE
   manager:
     if: github.repository == 'ThorinFutDeChene/Vanwa' && github.ref == 'refs/heads/release/vanwa-0.1.0-dev12-p08.5bis'
@@ -56,6 +56,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_p08_manager.py -v
           python -m unittest discover -s tests -p 'test_native_update_p085*.py' -v
+          python -m unittest discover -s tests -p test_p085bis_preparation_rev2.py -v
       - name: Real Linux Tk clipboard and ATA probe dialogs
         if: runner.os == 'Linux'
         run: |
@@ -77,6 +78,20 @@ jobs:
           xvfb-run -a python -m unittest discover -s tests -p test_p085bis_graphical.py -v 2>&1 | tee "$RUNNER_TEMP/p085bis-graphical.log"
           grep -E '^test_real_graphical_iso_confirmation_auth_progress .* \.\.\. ok$' "$RUNNER_TEMP/p085bis-graphical.log"
           grep -E '^test_real_graphical_manager_handoff_success_and_failure .* \.\.\. ok$' "$RUNNER_TEMP/p085bis-graphical.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p085bis_devicebusy.py -v 2>&1 | tee "$RUNNER_TEMP/p085bis-devicebusy.log"
+          xvfb-run -a python -m unittest discover -s tests -p test_p085bis_preparation_rev2.py -v 2>&1 | tee "$RUNNER_TEMP/p085bis-rev2.log"
+          for test in test_real_tk_both_downloads_progress_and_keeps_gui_responsive test_real_tk_close_during_download_cancels_then_closes test_real_tk_close_and_cancel_refused_during_atomic_commit; do
+            grep -E "^$test .* \.\.\. ok$" "$RUNNER_TEMP/p085bis-rev2.log"
+          done
+      - name: Real Windows Tk preparation controls (fixture, not ISO write)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p test_p085bis_preparation_rev2.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/p085bis-rev2-windows.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in @('test_real_tk_both_downloads_progress_and_keeps_gui_responsive','test_real_tk_close_during_download_cancels_then_closes','test_real_tk_close_and_cancel_refused_during_atomic_commit')) {
+            if (-not (Select-String -Quiet -Pattern "^$test .* \.\.\. ok$" -Path "$env:RUNNER_TEMP/p085bis-rev2-windows.log")) { throw "Missing real Tk proof: $test" }
+          }
       - if: runner.os == 'Linux'
         run: python scripts/build-manager.py
       - if: runner.os == 'Windows'

@@ -1,6 +1,7 @@
 """Public release discovery and verified, non-destructive staging on VANWA_DATA."""
 from dataclasses import dataclass
 import hashlib
+from http.client import HTTPResponse
 import json
 import os
 from pathlib import Path
@@ -113,11 +114,37 @@ def _open(url, allowed, timeout, accept):
     return build_opener(_Redirect(allowed)).open(Request(url, headers={
         'User-Agent':'Vanwa-Manager', 'Accept': accept}), timeout=timeout)
 
-def fetch_releases():
+def _response_length(response):
+    status=getattr(response,'status',None)
+    if status is not None and status!=200:
+        raise ValueError('Reponse HTTP partielle ou inattendue')
+    headers=getattr(response,'headers',{})
+    value=headers.get('Content-Length')
+    if value is None:return None
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]{1,20}',value):
+        raise ValueError('Taille de reponse incoherente')
+    if hasattr(headers,'get_all') and len(headers.get_all('Content-Length'))!=1:
+        raise ValueError('Taille de reponse incoherente')
+    return int(value)
+
+
+
+def fetch_releases(*, progress=None):
+    if progress is not None: progress.phase('discovery')
+    raw=bytearray(); deadline=time.monotonic()+60
     with _open(API, {'api.github.com'}, 5, 'application/vnd.github+json') as response:
-        raw = response.read(2*1024**2+1)
-    if len(raw)>2*1024**2:
-        raise ValueError('Index de versions trop grand')
+        length=_response_length(response)
+        if length is not None and length>2*1024**2:raise ValueError('Index de versions trop grand')
+        while True:
+            if progress is not None: progress.check()
+            if time.monotonic()>deadline: raise TimeoutError('Requete trop longue')
+            block=response.read1(CHUNK) if isinstance(response,HTTPResponse) else response.read(CHUNK)
+            if time.monotonic()>deadline: raise TimeoutError('Requete trop longue')
+            if not block: break
+            raw.extend(block)
+            if len(raw)>2*1024**2: raise ValueError('Index de versions trop grand')
+    if length is not None and len(raw)!=length: raise ValueError('Taille de telechargement incomplete')
+    if progress is not None: progress.phase('selection')
     return json.loads(raw)
 
 def native_metadata(root):
@@ -156,10 +183,15 @@ def validate_iso_candidate(candidate,root):
         raise ValueError('ISO trop grande pour la zone reservee/FAT32 ou longueur non alignee')
     return meta
 
-def check_updates(root, manager_version, *, fetch=fetch_releases):
+def check_updates(root, manager_version, *, fetch=fetch_releases, progress=None):
     current={'manager':manager_version,'iso':iso_state(root)}
     channel='stable' if version_key(manager_version)[3] else 'development'
-    return current, select(fetch(), current, channel)
+    if progress is not None:
+        progress.phase('discovery')
+        releases=fetch(progress=progress) if fetch is fetch_releases else fetch()
+        progress.phase('selection')
+    else: releases=fetch()
+    return current, select(releases, current, channel)
 
 def _regular(p):
     return not p.is_symlink() and p.is_file()
@@ -226,34 +258,57 @@ def _rename_new(source,destination):
         n=ctypes.get_errno()
         raise OSError(n,os.strerror(n),str(destination))
 
-def file_digest(path):
-    h=hashlib.sha256()
+def digest_stream(path, *, progress=None, metric=None, check=None):
+    h=hashlib.sha256(); count=0; total=Path(path).stat().st_size
+    if progress is not None and metric is not None: progress.phase(metric,total)
+    checked=0
     with Path(path).open('rb') as f:
         for b in iter(lambda:f.read(CHUNK),b''):
+            if progress is not None: progress.check()
+            count+=len(b)
+            if count>total: raise ValueError('Taille de reponse incoherente')
             h.update(b)
+            if check is not None and count-checked>=16*CHUNK: check();checked=count
+            if progress is not None and metric is not None: progress.advance(count)
+    if count!=total: raise ValueError('Taille de reponse incoherente')
+    if check is not None: check()
     return h.hexdigest()
 
-def _download(candidate, destination, check, opener):
-    h=hashlib.sha256(); count=0; deadline=time.monotonic()+3600
+
+def file_digest(path):
+    return digest_stream(path)
+
+
+def _download(candidate, destination, check, opener, progress=None):
+    h=hashlib.sha256(); count=0; checked=0; deadline=time.monotonic()+3600
+    if progress is not None: progress.phase('connect')
     with opener(candidate.url) as inp, destination.open('xb') as out:
+        length=_response_length(inp)
+        if length is not None and length!=candidate.size:
+            raise ValueError('Taille de reponse incoherente')
+        if progress is not None: progress.phase('download',candidate.size)
         while True:
+            if progress is not None: progress.check()
             if time.monotonic()>deadline:
                 raise TimeoutError('Telechargement trop long')
-            b=inp.read(CHUNK)
-            if not b:
-                break
+            b=inp.read1(CHUNK) if isinstance(inp,HTTPResponse) else inp.read(CHUNK)
+            if time.monotonic()>deadline: raise TimeoutError('Telechargement trop long')
+            if not b: break
             count+=len(b)
-            if count>candidate.size:
-                raise ValueError('Taille de telechargement depassee')
+            if count>candidate.size: raise ValueError('Taille de telechargement depassee')
             h.update(b);out.write(b)
-            if count%(16*CHUNK)==0:
-                check()
+            if count-checked>=16*CHUNK: check();checked=count
+            if progress is not None: progress.advance(count)
+        if progress is not None: progress.phase('sync_download')
         out.flush();os.fsync(out.fileno())
     check()
-    if count!=candidate.size or h.hexdigest()!=candidate.digest or file_digest(destination)!=candidate.digest:
+    if count!=candidate.size: raise ValueError('Taille de telechargement incomplete')
+    if h.hexdigest()!=candidate.digest:
+        raise ValueError('Integrite du telechargement incorrecte')
+    if digest_stream(destination,progress=progress,metric='sha_download',check=check)!=candidate.digest:
         raise ValueError('Integrite du telechargement incorrecte')
 
-def download_asset(candidate, root, *, guard=usb_identity, opener=None):
+def download_asset(candidate, root, *, guard=usb_identity, opener=None, progress=None):
     """Publish only a verified file in staging, never rewrite the boot device."""
     if not isinstance(candidate,Candidate):
         raise ValueError('Candidat invalide')
@@ -276,7 +331,7 @@ def download_asset(candidate, root, *, guard=usb_identity, opener=None):
             raise ValueError('Repertoire de mise a jour non valide')
     target=directory/candidate.name
     if target.exists() or target.is_symlink():
-        if _regular(target) and target.stat().st_size==candidate.size and file_digest(target)==candidate.digest:
+        if _regular(target) and target.stat().st_size==candidate.size and digest_stream(target,progress=progress,metric='sha_existing',check=check)==candidate.digest:
             return target
         raise FileExistsError('Telechargement existant different, aucun ecrasement')
     if shutil.disk_usage(root).free<candidate.size+16*CHUNK:
@@ -284,9 +339,10 @@ def download_asset(candidate, root, *, guard=usb_identity, opener=None):
     check();_mkdir(state);_mkdir(directory);check()
     temp=Path(tempfile.mkdtemp(prefix='stage-',dir=directory));partial=temp/'download.part'
     try:
-        _download(candidate,partial,check,opener)
+        _download(candidate,partial,check,opener,progress=progress)
+        if progress is not None: progress.phase('publish_download')
         check();_rename_new(partial,target);_fsync_dir(directory);check()
-        if file_digest(target)!=candidate.digest:
+        if digest_stream(target,progress=progress,metric='sha_final',check=check)!=candidate.digest:
             raise ValueError('Relecture finale incorrecte')
         return target
     finally:

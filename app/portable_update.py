@@ -1,5 +1,6 @@
 """Activate a complete versioned Manager alongside the running version."""
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -11,7 +12,7 @@ import tempfile
 import zipfile
 from update_service import (STATE, Candidate, MARKER, _directory, _regular, _mkdir,
                             _rename_new, _fsync_dir, file_digest, usb_identity, version_key,
-                            asset_name)
+                            asset_name, digest_stream)
 ENTRIES={'Manager','Runtime','LICENSE','NOTICE','Vanwa-Manager-Linux.sh','Vanwa-Manager-Windows.cmd'}
 REQUIRED={'Manager/manager.py','Manager/identity.py','Manager/portable_launcher.py',
           'Manager/update_service.py','Manager/portable_update.py','Manager/native_update_ticket.py','Manager/native_iso_apply.py','Manager/update_view.py','Manager/requirements-manager.txt',
@@ -136,7 +137,7 @@ def qualify_payload(payload):
     if 'VANWA_MANAGER_SELF_TEST_OK=1' not in result.stdout.splitlines():
         raise ValueError('Autotest de la nouvelle version non confirme')
 
-def activate(candidate, archive, root, current_version, *, guard=usb_identity, smoke=qualify_payload):
+def activate(candidate, archive, root, current_version, *, guard=usb_identity, smoke=qualify_payload, progress=None):
     """Do not replace currently running files; select new version after full extraction."""
     if not isinstance(candidate,Candidate) or candidate.component!='manager' or candidate.name!=asset_name(candidate.version,'manager'):
         raise ValueError('Candidat Manager invalide')
@@ -152,8 +153,9 @@ def activate(candidate, archive, root, current_version, *, guard=usb_identity, s
     downloads=state/'downloads'
     archive=Path(archive)
     if (archive!=downloads/candidate.name or not _directory(state) or not _directory(downloads)
-            or not _regular(archive) or archive.stat().st_size!=candidate.size or file_digest(archive)!=candidate.digest):
+            or not _regular(archive) or archive.stat().st_size!=candidate.size or digest_stream(archive,progress=progress,metric='sha_archive',check=check)!=candidate.digest):
         raise ValueError('Archive exacte telechargee requise')
+    if progress is not None: progress.phase('zip_index')
     check();manager=state/'manager';_mkdir(manager);check()
     target=manager/candidate.version
     if target.exists() or target.is_symlink():
@@ -167,38 +169,102 @@ def activate(candidate, archive, root, current_version, *, guard=usb_identity, s
             raise OSError('Espace libre insuffisant')
         stage=Path(tempfile.mkdtemp(prefix='stage-',dir=manager))
         try:
+            extracted=0; checked=0
+            total=sum(x.file_size for x,_ in entries if not x.is_dir())
+            if progress is not None: progress.phase('extract',total)
             for index,(info,relative) in enumerate(entries):
+                if progress is not None: progress.check()
                 check(full=index%64==0)
                 p=stage.joinpath(*relative.parts)
                 if info.is_dir():
                     p.mkdir(parents=True,exist_ok=True)
                     continue
                 p.parent.mkdir(parents=True,exist_ok=True)
+                count=0
                 with z.open(info) as inp,p.open('xb') as out:
-                    shutil.copyfileobj(inp,out,length=1024**2);out.flush();os.fsync(out.fileno())
-                if p.stat().st_size!=info.file_size:
+                    for part in iter(lambda:inp.read(1024**2),b''):
+                        if progress is not None: progress.check()
+                        count+=len(part)
+                        if count>info.file_size: raise ValueError('Taille de fichier extrait incorrecte')
+                        out.write(part);extracted+=len(part)
+                        if extracted-checked>=16*1024**2:check();checked=extracted
+                        if progress is not None: progress.advance(extracted)
+                    out.flush();os.fsync(out.fileno())
+                if count!=info.file_size or p.stat().st_size!=info.file_size:
                     raise ValueError('Taille de fichier extrait incorrecte')
             if _version_from_identity(stage/'Manager/identity.py')!=candidate.version:
                 raise ValueError('Version embarquee differente')
             with (stage/'Runtime/Windows/python.exe').open('rb') as exe:
                 if exe.read(2)!=b'MZ':
                     raise ValueError('Runtime Windows invalide')
-            critical={n:file_digest(stage/n) for n in sorted(REQUIRED)}
-            # Include every staged regular file in durable read-back qualification.
+            # Re-read both archive and all extracted files independently.
+            # The counter measures both streams, not a fictional file count.
+            if progress is not None: progress.phase('verify_files',2*total)
+            verified=0; checked=0;critical={}
             for info,relative in entries:
+                if progress is not None: progress.check()
                 if info.is_dir():
                     continue
-                h=__import__('hashlib').sha256()
-                with z.open(info) as inp:
-                    for part in iter(lambda:inp.read(1024**2),b''):h.update(part)
-                if file_digest(stage.joinpath(*relative.parts))!=h.hexdigest():
-                    raise ValueError('Relecture fichier extrait incorrecte')
+                p=stage.joinpath(*relative.parts)
+                expected=None
+                for open_source in (lambda:z.open(info),lambda:p.open('rb')):
+                    h=hashlib.sha256();count=0
+                    with open_source() as inp:
+                        for part in iter(lambda:inp.read(1024**2),b''):
+                            if progress is not None: progress.check()
+                            h.update(part);count+=len(part);verified+=len(part)
+                            if count>info.file_size: raise ValueError('Relecture fichier extrait incorrecte')
+                            if verified-checked>=16*1024**2:check();checked=verified
+                            if progress is not None: progress.advance(verified)
+                    if count!=info.file_size: raise ValueError('Relecture fichier extrait incorrecte')
+                    if expected is None: expected=h.hexdigest()
+                    elif expected!=h.hexdigest(): raise ValueError('Relecture fichier extrait incorrecte')
+                name=relative.as_posix()
+                if name in REQUIRED: critical[name]=expected
             check()
+            if progress is not None: progress.phase('smoke')
             smoke(stage)
-            if any(file_digest(stage/n)!=h for n,h in critical.items()):
-                raise ValueError('Fichiers critiques modifies apres autotest')
+            if progress is not None: progress.check()
+            # Recheck critical files after running the candidate's smoke test.
+            sizes={name:(stage/name).stat().st_size for name in critical}
+            if progress is not None: progress.phase('verify_critical',sum(sizes.values()))
+            reread=0; checked=0
+            for name,digest in sorted(critical.items()):
+                h=hashlib.sha256();count=0
+                with (stage/name).open('rb') as inp:
+                    for part in iter(lambda:inp.read(1024**2),b''):
+                        if progress is not None: progress.check()
+                        count+=len(part);reread+=len(part)
+                        if count>sizes[name]: raise ValueError('Fichiers critiques modifies apres autotest')
+                        h.update(part)
+                        if reread-checked>=16*1024**2:check();checked=reread
+                        if progress is not None: progress.advance(reread)
+                if count!=sizes[name] or h.hexdigest()!=digest:
+                    raise ValueError('Fichiers critiques modifies apres autotest')
             check()
+            # Re-bind the exact ZIP stream used for extraction to the
+            # published archive digest, without trusting a replaced path.
+            if progress is not None: progress.phase('sha_archive_after',candidate.size)
+            z.fp.seek(0)
+            h=hashlib.sha256();count=0;checked=0
+            for part in iter(lambda:z.fp.read(1024**2),b''):
+                if progress is not None: progress.check()
+                count+=len(part)
+                if count>candidate.size:raise ValueError('Archive exacte telechargee requise')
+                h.update(part)
+                if count-checked>=16*1024**2:check();checked=count
+                if progress is not None:progress.advance(count)
+            opened=os.fstat(z.fp.fileno());current=archive.stat()
+            if (count!=candidate.size or h.hexdigest()!=candidate.digest or
+                    not _regular(archive) or (opened.st_dev,opened.st_ino)!=(current.st_dev,current.st_ino)):
+                raise ValueError('Archive exacte telechargee requise')
+            if progress is not None: progress.phase('manager_ready')
             _save_json(stage/'.ready.json',{'version':candidate.version,'archive_sha256':candidate.digest,'critical':critical},check)
+            # Refuse a concurrent selection, including from earlier Managers
+            # that predate the preparation lock.
+            if active_payload(root)!=previous:
+                raise RuntimeError('Version active changee ; relancer le Manager.')
+            if progress is not None: progress.begin_commit('manager_commit')
             _rename_new(stage,target);_fsync_dir(manager);check()
             # Existing root / previous version remains entirely intact.
             _save_json(_state_file(root),{'schema':1,'version':candidate.version,'archive_sha256':candidate.digest,
