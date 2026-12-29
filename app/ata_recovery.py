@@ -139,6 +139,8 @@ class ATARecoveryStore:
         """No unresolved native erase may be superseded by logical CLEAR."""
         if self.has_pending():
             raise PermissionError("ATA recovery record unresolved")
+        from native_pending import NativePendingStore
+        NativePendingStore(self.guard).assert_safe(disk)
         from ata_clear_history import assert_no_native_history
         assert_no_native_history(self.guard, disk)
 

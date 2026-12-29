@@ -19,6 +19,7 @@ _REASONS = MappingProxyType({
     "NVME_CAPABILITIES_UNKNOWN": "Capacités NVMe inconnues : effacement natif non démarré.",
     "NVME_NAMESPACE_UNKNOWN": "Espaces de noms NVMe non identifiés : effacement natif non démarré.",
     "NVME_NO_METHOD": "Aucune méthode NVMe compatible : effacement natif non démarré.",
+    "SSD_RECOVERY_PENDING": "Une opération native antérieure reste indéterminée ou ses preuves sont indisponibles : aucun nouvel effacement démarré.",
     "SSD_PREFLIGHT_REFUSED": "Précontrôle de sécurité refusé : effacement natif non démarré.",
 })
 

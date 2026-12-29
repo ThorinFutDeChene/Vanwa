@@ -5,6 +5,7 @@ import io
 import json
 import os
 import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch,Mock
 
@@ -131,7 +132,12 @@ class ProtocolTests(unittest.TestCase):
         emit=Mock()
         executor=Mock(return_value=RESULT)
         planner=Mock(return_value=plan)
-        guard=Mock()
+        from types import SimpleNamespace
+        storage=tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        base=Path(storage.name);root=base/'certificat'
+        root.mkdir();(base/'diagnostics').mkdir()
+        guard=Mock(root=root,identity=SimpleNamespace(device=root.stat().st_dev))
         store=Mock(spec=live_ssd.ATARecoveryStore)
         if history_error:
             store.assert_clear_safe.side_effect=history_error

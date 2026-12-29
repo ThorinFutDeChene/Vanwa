@@ -7,7 +7,7 @@ from pathlib import Path
 
 from diagnostic_journal import wire
 from document_storage import open_directory_chain, verify_directory_identity
-from native_methods import ATA_PRIORITY, ATA_CLEAR_METHOD
+from native_methods import ATA_PRIORITY, NVME_PRIORITY, ATA_CLEAR_METHOD
 from storage_guard import mount_id
 
 JOURNAL_NAME = re.compile(r"VANWA-DIAG-[0-9a-fA-F-]{36}\.jsonl")
@@ -23,6 +23,14 @@ METHOD_FLAGS = {
     "ATA Sanitize Overwrite": "--sanitize-overwrite",
 }
 NATIVE_FLAGS = frozenset(METHOD_FLAGS.values()) | {"--security-set-pass"}
+NVME_ACTIONS = {
+    "NVMe Sanitize Block Erase": ("sanitize","--sanact=2"),
+    "NVMe Sanitize Crypto Erase": ("sanitize","--sanact=4"),
+    "NVMe Sanitize Overwrite": ("sanitize","--sanact=3"),
+    "NVMe Format User Data Erase": ("format","--ses=1"),
+    "NVMe Format Crypto Erase": ("format","--ses=2"),
+}
+
 
 
 def read_row(stream):
@@ -31,8 +39,15 @@ def read_row(stream):
         return None
     if len(line) > MAX_LINE or not line.endswith(b"\n"):
         raise PermissionError("Native journal record incomplete")
+    def pairs(items):
+        data={}
+        for key,value in items:
+            if key in data: raise ValueError("duplicate journal field")
+            data[key]=value
+        return data
     try:
-        row = json.loads(line)
+        row = json.loads(line,object_pairs_hook=pairs,
+                         parse_constant=lambda value: (_ for _ in ()).throw(ValueError("nonfinite journal field")))
     except (ValueError, UnicodeError):
         raise PermissionError("Native journal record invalid") from None
     if not isinstance(row,dict) or not isinstance(row.get("data"),dict):
@@ -41,7 +56,7 @@ def read_row(stream):
 
 
 def native_uncertain(stream, disk, name):
-    """Only matching physical ATA histories, no file contents exported.
+    """Only matching physical ATA or NVMe histories, no file contents exported.
 
     Preflight-only/blocked checks do not start native work. A confirmed
     native operation start without a matching trusted terminal completion
@@ -71,13 +86,14 @@ def native_uncertain(stream, disk, name):
         return False
     if not isinstance(kind,str):
         raise PermissionError("Native journal target unknown")
-    if kind != "SSD" or type(metadata.get("size")) is not int or metadata["size"] != disk.size:
+    if kind != disk.kind or kind not in ("SSD","NVMe") or type(metadata.get("size")) is not int or metadata["size"] != disk.size:
         raise PermissionError("Historical ATA target identity ambiguous")
     if metadata.get("model") != disk.model or metadata.get("brand") != disk.brand:
         raise PermissionError("Historical ATA target identity ambiguous")
     # Path/major:minor may legitimately change between boots. Serial, model,
     # brand and capacity are required; the *current* topology is revalidated
     # independently by the CLEAR preflight.
+    methods=ATA_PRIORITY if kind=="SSD" else NVME_PRIORITY
     seq = 1
     pending = None
     attempted = False
@@ -97,7 +113,7 @@ def native_uncertain(stream, disk, name):
                 or row.get("intervention_id") != intervention):
             raise PermissionError("Native journal sequence inconsistent")
         event,data = row.get("event"),row["data"]
-        if event == "ssd.worker.engine.start" and data.get("method") in ATA_PRIORITY:
+        if event == "ssd.worker.engine.start" and data.get("method") in methods:
             if pending is not None or completed_method is not None or end_seen:
                 # A subsequent attempt in the same journal is not assumed to
                 # resolve an earlier uncertain native operation.
@@ -106,7 +122,17 @@ def native_uncertain(stream, disk, name):
             attempted = True
         elif event == "command.start":
             argv = data.get("argv")
-            if isinstance(argv,list) and any(isinstance(v,str) and v in NATIVE_FLAGS for v in argv):
+            if (kind=="NVMe" and isinstance(argv,list) and len(argv)>=2 and
+                    argv[0] in ("nvme","/usr/sbin/nvme","/usr/bin/nvme") and argv[1] in ("sanitize","format")):
+                attempted=True
+                if completed_method is not None or end_seen or pending not in NVME_ACTIONS:
+                    return True
+                command,option=NVME_ACTIONS[pending]
+                if command!=argv[1] or argv.count(option)!=1 or any(
+                        isinstance(v,str) and v.startswith(("--sanact=","--ses=")) and v!=option for v in argv):
+                    return True
+                command_attempted=True
+            elif kind=="SSD" and isinstance(argv,list) and any(isinstance(v,str) and v in NATIVE_FLAGS for v in argv):
                 # If an earlier journal version omitted engine.start, a
                 # native command is still positive evidence of an attempt.
                 if completed_method is not None or end_seen:
@@ -120,7 +146,7 @@ def native_uncertain(stream, disk, name):
                     return True
                 if METHOD_FLAGS[pending] in flags:
                     command_attempted = True
-        elif event == "ssd.worker.engine.result" and data.get("method") in ATA_PRIORITY:
+        elif event == "ssd.worker.engine.result" and data.get("method") in methods:
             if pending != data.get("method"):
                 # No corresponding trusted start: do not infer resolution.
                 if attempted:
@@ -146,7 +172,7 @@ def native_uncertain(stream, disk, name):
             metrics = data.get("native_metrics")
             report_confirmed = (data.get("result") == "SUCCÈS" and data.get("physical_attempt") is None
                 and isinstance(metrics,dict) and metrics.get("method") == completed_method
-                and metrics.get("technology") == "SSD" and metrics.get("capacity") == disk.size
+                and metrics.get("technology") == kind and metrics.get("capacity") == disk.size
                 and metrics.get("state") == "completed" and metrics.get("completion_confirmed") is True
                 and type(metrics.get("native_return_code")) is int and metrics["native_return_code"] == 0
                 and isinstance(metrics.get("verification_method"),str) and bool(metrics["verification_method"].strip()))
@@ -201,7 +227,7 @@ def assert_no_native_history(guard, disk):
                     # very large history. Matching files are bounded.
                     with os.fdopen(fd,"rb",closefd=False) as stream:
                         if native_uncertain(stream,disk,name):
-                            raise PermissionError("Unresolved native ATA operation")
+                            raise PermissionError("Unresolved native storage operation")
                     current = os.stat(name,dir_fd=directory,follow_symlinks=False)
                     if ((current.st_dev,current.st_ino) != (info.st_dev,info.st_ino)
                             or current.st_size < info.st_size or current.st_nlink != 1

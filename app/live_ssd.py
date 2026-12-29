@@ -21,6 +21,7 @@ from ata_recovery import ATARecoveryStore
 from physical_dispatch import execute
 from physical_result import validate
 from native_methods import ATA_CLEAR_METHOD
+from native_pending import NativePendingStore
 from ata_clear_preflight import prepare_clear, ATAClearPlan
 
 
@@ -118,6 +119,17 @@ def run_session(
                     raise PermissionError("Implicit logical CLEAR prohibited")
             elif request["method"] == ATA_CLEAR_METHOD:
                 raise PermissionError("Requested CLEAR method changed")
+            if not probe_only:
+                try:
+                    from ata_clear_history import assert_no_native_history
+                    NativePendingStore(guard).assert_safe(disk)
+                    if plan.method != ATA_CLEAR_METHOD:
+                        if disk.kind=="SSD" and ATARecoveryStore(guard).has_pending():
+                            raise PermissionError("ATA recovery record unresolved")
+                        assert_no_native_history(guard,disk)
+                except (OSError,ValueError) as problem:
+                    wire("ssd.worker.recovery.refused","ERROR",exception=exception_data(problem,include_message=False))
+                    raise SSDPreflightBlocked("SSD_RECOVERY_PENDING") from None
         except Exception as problem:
             if request["method"] != ATA_CLEAR_METHOD or disk.kind != "SSD":
                 raise
@@ -202,6 +214,18 @@ def run_session(
             "phase": phase,
         })
 
+    # A non-secret durable barrier is established before native execution.
+    # Do not rely on the asynchronous GUI receiving a diagnostic event.
+    pending=NativePendingStore(guard)
+    marker=None
+    pending.assert_safe(disk)
+    if plan.method != ATA_CLEAR_METHOD:
+        from ata_clear_history import assert_no_native_history
+        if disk.kind=="SSD" and ATARecoveryStore(guard).has_pending():
+            raise PermissionError("ATA recovery record unresolved")
+        assert_no_native_history(guard,disk)
+        marker=pending.begin(disk,plan)
+        wire("ssd.worker.native.pending",method=plan.method)
     wire("ssd.worker.engine.start", method=plan.method, device=disk.path)
     try:
         result = executor(
@@ -218,6 +242,9 @@ def run_session(
         raise
 
     validate(result)
+    if marker is not None and result.successful:
+        pending.complete(disk,plan,marker,result)
+        wire("ssd.worker.native.completion_recorded",method=plan.method)
     wire("ssd.worker.engine.result", "ERROR" if not result.successful else "INFO",
          state=result.state, method=result.method, detail=result.detail,
          elapsed=result.elapsed, confirmed=result.completion_confirmed)

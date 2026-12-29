@@ -10,6 +10,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 import sys
 import unittest
+import tempfile
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -238,9 +240,14 @@ class SSDRefusalProtocol(unittest.TestCase):
                           "plan": asdict(plan)}) + "\n"
         )
         emitted = []
+        storage=tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        base=Path(storage.name)
+        root=base/'certificat';root.mkdir();(base/'diagnostics').mkdir()
+        guard=Mock(root=root,identity=SimpleNamespace(device=root.stat().st_dev))
         with patch("diagnostic_journal.smart_snapshot"), \
              patch.object(worker.secrets, "token_hex", return_value=token):
-            rc = worker.run_session(source, emitted.append, guard=Mock(),
+            rc = worker.run_session(source, emitted.append, guard=guard,
                                     planner=Mock(return_value=plan),
                                     executor=Mock(return_value=result))
         self.assertIsNone(rc)

@@ -2,6 +2,8 @@ import io
 import json
 import sys
 import unittest
+import tempfile
+from types import SimpleNamespace
 
 from pathlib import Path
 from dataclasses import asdict, replace
@@ -56,6 +58,13 @@ class ProtocolTests(unittest.TestCase):
         )
 
         self.guard = Mock()
+        storage=tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        base=Path(storage.name)
+        self.guard.root=base/'certificat'
+        self.guard.root.mkdir()
+        (base/'diagnostics').mkdir()
+        self.guard.identity=SimpleNamespace(device=self.guard.root.stat().st_dev)
         self.planner = Mock(return_value=self.plan)
         self.executor = Mock(return_value=self.result)
         self.emit = Mock()
