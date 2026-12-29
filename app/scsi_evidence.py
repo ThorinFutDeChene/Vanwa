@@ -15,8 +15,8 @@ def _ascii(raw):
     return value
 
 
-def parse_inquiry(data):
-    if len(data) < 36 or data[0] != 0 or data[1] & 0x80 or data[4] + 5 < 36 or data[4] + 5 > len(data):
+def parse_inquiry(data, *, allow_removable=False):
+    if len(data) < 36 or data[0] != 0 or (data[1] & 0x80 and not allow_removable) or data[4] + 5 < 36 or data[4] + 5 > len(data):
         raise SCSIEvidenceError('unverified direct-access non-removable inquiry')
     return (_ascii(data[8:16]), _ascii(data[16:32]), _ascii(data[32:36]))
 
@@ -41,7 +41,7 @@ def parse_serial(data):
     return _ascii(_vpd(data, 0x80))
 
 
-def parse_naa(data):
+def _parse_naa(data, *, require_port):
     """Keep globally assigned binary NAA LU/port identifiers only."""
     body = _vpd(data, 0x83)
     pos = 0
@@ -56,7 +56,7 @@ def parse_naa(data):
         assoc, typ, codeset = (b >> 4) & 3, b & 15, a & 15
         raw = body[pos+4:stop]
         pos = stop
-        if assoc not in ids or typ != 3:
+        if assoc not in ids or typ != 3 or (assoc == 1 and not require_port):
             continue
         # NAA 5 (8 bytes) or NAA 6 (16 bytes), no local-only identifiers.
         naa = raw[0] >> 4
@@ -68,9 +68,18 @@ def parse_naa(data):
         if key in ids[assoc]:
             raise SCSIEvidenceError('duplicate NAA designator')
         ids[assoc].add(key)
-    if len(ids[0]) != 1 or len(ids[1]) != 1:
+    if len(ids[0]) != 1 or (require_port and len(ids[1]) != 1):
         raise SCSIEvidenceError('ambiguous LUN or port identity')
-    return (next(iter(ids[0])), next(iter(ids[1])))
+    return (next(iter(ids[0])), next(iter(ids[1])) if require_port else None)
+
+
+def parse_naa(data):
+    return _parse_naa(data, require_port=True)
+
+
+def parse_lu_naa(data):
+    """An exposed LU identifier never proves the downstream physical media."""
+    return _parse_naa(data, require_port=False)[0]
 
 
 @dataclass(frozen=True)
