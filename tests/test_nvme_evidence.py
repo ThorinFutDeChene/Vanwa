@@ -2,6 +2,9 @@ import sys
 import json
 import unittest
 import subprocess
+import os
+import stat
+from types import SimpleNamespace
 
 from pathlib import Path
 from dataclasses import replace
@@ -39,6 +42,9 @@ class NVMeEvidenceTests(unittest.TestCase):
                           "nguid": "0" * 32, "eui64": "0" * 16}
 
         for name, patcher in (
+            ("open", patch.object(evidence.os, "open", return_value=42)),
+            ("close", patch.object(evidence.os, "close")),
+            ("descriptor", patch.object(evidence, "controller_descriptor", return_value=(1, 2, 3))),
             ("topology", patch.object(evidence, "validate_topology", return_value=("controller", "namespace", "nqn"))),
             (
                 "guard",
@@ -77,15 +83,16 @@ class NVMeEvidenceTests(unittest.TestCase):
         self.assertEqual(result.scope.controller, "/dev/nvme0")
         self.assertTrue(result.capabilities.sanitize_block)
         self.assertRegex(result.scope.identity_evidence, r"^[0-9a-f]{64}$")
-        self.assertEqual(self.guard.call_count, 4)
+        self.assertEqual(self.guard.call_count, 5)
+        self.close.assert_called_once_with(42)
 
         self.assertEqual(
             self.native.call_args_list,
             [
-                call("id-ctrl", "/dev/nvme0"),
-                call("list-ns", "/dev/nvme0"),
-                call("list-ns", "/dev/nvme0", "--all"),
-                call("id-ns", "/dev/nvme0", "--namespace-id=1"),
+                call("id-ctrl", "/dev/nvme0", controller_fd=42),
+                call("list-ns", "/dev/nvme0", controller_fd=42),
+                call("list-ns", "/dev/nvme0", "--all", controller_fd=42),
+                call("id-ns", "/dev/nvme0", "--namespace-id=1", controller_fd=42),
             ] * 2,
         )
 
@@ -163,7 +170,7 @@ class NVMeEvidenceTests(unittest.TestCase):
     def test_guard_change(self):
         self.native.side_effect = self.responses()
         self.guard.side_effect = [
-            None, PermissionError("Device changed")
+            None, None, PermissionError("Device changed")
         ]
 
         with self.assertRaises(PermissionError):
@@ -200,6 +207,13 @@ class NVMeEvidenceTests(unittest.TestCase):
 
         with self.assertRaises(subprocess.CalledProcessError):
             evidence.collect_evidence(self.disk, self.geometry)
+
+    def test_controller_replacement_between_reads_refused(self):
+        self.native.side_effect = self.responses()
+        self.descriptor.side_effect = [(1, 2, 3), (1, 2, 3), (1, 4, 3)]
+        with self.assertRaises(PermissionError): evidence.collect_evidence(self.disk, self.geometry)
+        self.assertEqual(self.native.call_count, 1)
+        self.close.assert_called_once_with(42)
 
     def test_namespace_capacity_mismatch(self):
         self.native.side_effect = self.responses(namespace={**self.namespace, "nsze": 1, "ncap": 1, "nuse": 0})
@@ -256,6 +270,29 @@ class NativeJSONTests(unittest.TestCase):
             self.assertEqual(kwargs["timeout"], 30)
             self.assertEqual(kwargs["env"]["LC_ALL"], "C")
             self.assertFalse(kwargs.get("shell", False))
+
+    def test_controller_descriptor_must_match_kernel_and_node(self):
+        held = SimpleNamespace(st_mode=stat.S_IFCHR, st_dev=42, st_ino=5, st_rdev=os.makedev(242, 0))
+        with patch.object(evidence.os, "fstat", return_value=held), patch.object(evidence.os, "stat", return_value=held) as current, patch.object(Path, "read_text", return_value="242:0\n") as sysdev:
+            self.assertEqual(evidence.controller_descriptor(42, "/dev/nvme0"), (42, 5, held.st_rdev))
+            sysdev.return_value = "242:1\n"
+            with self.assertRaises(PermissionError): evidence.controller_descriptor(42, "/dev/nvme0")
+            sysdev.return_value = "242:0\n"
+            current.return_value = SimpleNamespace(**{**vars(held), "st_ino": 6})
+            with self.assertRaises(PermissionError): evidence.controller_descriptor(42, "/dev/nvme0")
+
+    def test_only_read_commands_and_pinned_descriptor(self):
+        with patch.object(evidence.subprocess, "run") as runner:
+            runner.return_value.returncode = 0
+            runner.return_value.stderr = ""
+            runner.return_value.stdout = '{"nsid_list":[1]}'
+            self.assertEqual(evidence.native_json("list-ns", "/dev/nvme0", controller_fd=42), {"nsid_list": [1]})
+            self.assertEqual(runner.call_args.args[0], ["/usr/sbin/nvme", "list-ns", "/proc/self/fd/42", "-o", "json"])
+            self.assertEqual(runner.call_args.kwargs["pass_fds"], (42,))
+            runner.reset_mock()
+            for args in (("format", "/dev/nvme0"), ("id-ctrl", "/dev/sda"), ("list-ns", "/dev/nvme0", "--wrong")):
+                with self.assertRaises(PermissionError): evidence.native_json(*args, controller_fd=42)
+            runner.assert_not_called()
 
     def test_invalid_json(self):
         with patch.object(evidence.subprocess, "run") as runner:
