@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from report_schema import validate_report
-from native_report import clear_report_rows
+from native_report import physical_proof_rows
 
 
 BG = "#171B22"
@@ -33,6 +33,12 @@ def document_disclaimer(doc):
         return "RAPPORT PHYSIQUE VÉRIFIÉ — CLEAR, capacité adressable uniquement ; aucune attestation PURGE."
     if any(s.get("native_ssd_metrics", {}).get("method") == ATA_CLEAR_METHOD for s in doc.get("supports", ())):
         return "RAPPORT PHYSIQUE — contient CLEAR ; aucune attestation PURGE globale."
+    if "physical_hdd_metrics" in doc:
+        return "RAPPORT PHYSIQUE VÉRIFIÉ — CLEAR, capacité adressable uniquement ; aucune attestation PURGE."
+    if "native_ssd_metrics" in doc:
+        return "RAPPORT PHYSIQUE — achèvement natif vérifié ; aucune attestation PURGE."
+    if doc.get("supports"):
+        return "RAPPORT PHYSIQUE — preuves par support ; aucune attestation PURGE globale."
     return "RAPPORT PHYSIQUE — capacité adressable uniquement"
 
 
@@ -199,9 +205,14 @@ def build_sections(report):
         # Keep the existing section structure for legacy consumers.
         sections[-1] = (sections[-1][0], sections[-1][1] + tuple(rows))
 
-    clear_rows = clear_report_rows(report.get("native_ssd_metrics"))
-    if clear_rows:
-        sections.append(("Assainissement logique CLEAR — preuves et limites", clear_rows))
+    proof_rows = physical_proof_rows(report.get("native_ssd_metrics"),report.get("physical_hdd_metrics"),
+                                     capacity=support["capacity_bytes"])
+    if proof_rows:
+        from native_methods import ATA_CLEAR_METHOD
+        title=("Assainissement logique CLEAR — preuves et limites"
+               if report.get("native_ssd_metrics",{}).get("method")==ATA_CLEAR_METHOD or "physical_hdd_metrics" in report
+               else "Achèvement natif — preuves et limites")
+        sections.append((title,proof_rows))
 
     return tuple(
         (

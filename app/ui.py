@@ -880,6 +880,17 @@ class App:
                 success = bool(outcome and outcome.successful and not final_result.recap_failed
                                and not final_result.internal_error)
                 try:
+                    if success and outcome.technical_result=="SUCCÈS":
+                        try:
+                            from operation_report import confirm_physical_report_before_cleanup
+                            report_id=confirm_physical_report_before_cleanup(outcome,storage_guard)
+                            journal.emit("certificate.final_readback",report_id=report_id,exact=True)
+                        except Exception as exc:
+                            # Preserve evidence rather than treating an old export
+                            # success as proof the final bytes remain on VANWA_DATA.
+                            success=False
+                            journal.emit("certificate.final_readback","ERROR",exception=diag.exception_data(exc,include_message=False))
+                            journal_errors.append("Rapport physique final non confirmé ; journal conservé")
                     if not journal.finish(success, status=final_result.status,
                                           report_path=outcome.path if outcome else None,
                                           recap_path=final_result.recap_path,

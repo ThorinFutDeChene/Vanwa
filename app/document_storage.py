@@ -479,8 +479,9 @@ def load_document(
     deserialize,
     relative_path,
     strict_date=False,
+    with_payload=False,
 ):
-    """Read and validate a regular JSON document."""
+    """Read and validate a regular JSON document, optionally with its exact bytes."""
 
     path = Path(path)
 
@@ -506,7 +507,7 @@ def load_document(
     if strict_date and path.parent.name != expected.parent.name:
         raise ValueError("Date du dossier incoherente")
 
-    return document
+    return (document,payload) if with_payload else document
 
 
 def list_documents(root, accepts):

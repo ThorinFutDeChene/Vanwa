@@ -103,3 +103,45 @@ def clear_report_rows(data):
         ("Vérification intégrale après synchronisation", "Attestée" if result.successful else "Non attestée"),
         ("Retour de commande native", "Sans objet (écrasement logique)"),
     )
+
+
+def physical_proof_rows(native_data=None,hdd_data=None,*,capacity=None,exported=True):
+    """Derive presentation facts from validated measurements; never upgrade JSON.
+
+    This is not a new signed claim and does not infer a standardized PURGE
+    classification from an advertised or successful native operation.
+    """
+    if native_data is not None:
+        clear=clear_report_rows(native_data)
+        if clear:
+            if not exported:
+                return tuple((label,"Non attesté (rapport individuel non enregistré)" if label=="Niveau attesté" else value)
+                             for label,value in clear)
+            return clear
+        result=validate(PhysicalResult(**native_data))
+        verified=result.successful and exported
+        return (
+            ("Niveau attesté","Achèvement natif vérifié ; niveau normalisé non classé" if verified else "Non attesté"),
+            ("Périmètre","Support identifié et capacité rapportée ; étendue native détaillée non attestée par ce schéma."),
+            ("Limites","Le statut du contrôleur ne démontre pas à lui seul la couverture des zones réservées, remappées, autres espaces ou clés. Aucune attestation PURGE ou DESTROY."),
+            ("État natif final",result.state),
+            ("Retour de commande native",result.native_return_code),
+            ("Méthode de vérification",result.verification_method or "Non attestée"),
+            ("Octets écrits",result.bytes_erased if result.bytes_erased is not None else "Non mesuré par le moteur natif"),
+            ("Octets relus et vérifiés",result.bytes_verified if result.bytes_verified is not None else "Non mesuré par le moteur natif"),
+        )
+    if hdd_data is not None:
+        from hdd_measurements import validate_measurements
+        data=validate_measurements(hdd_data,capacity)
+        verified=data["state"]=="completed" and exported
+        return (
+            ("Niveau attesté","CLEAR" if verified else "Non attesté (écrasement logique)"),
+            ("Périmètre",CLEAR_SCOPE),
+            ("Limites",CLEAR_LIMITS),
+            ("Octets écrits",data["written"]),
+            ("Octets relus et vérifiés",data["verified"]),
+            ("Erreurs écriture / synchronisation / vérification",
+             f'{data["write_errors"]} / {data["sync_errors"]} / {data["verification_errors"]}'),
+            ("Vérification intégrale après synchronisation","Attestée" if verified else "Non attestée"),
+        )
+    return ()

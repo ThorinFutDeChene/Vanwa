@@ -13,8 +13,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from xml.sax.saxutils import escape
 from report_index import build_index
-from report_storage import load_report
-from recap_storage import load_recap
+from report_storage import load_report, load_report_snapshot
+from recap_storage import load_recap, load_recap_snapshot
 from report_detail import build_sections, document_disclaimer
 from recap_detail import build_recap_sections
 from signature_storage import list_signatures, load_signature
@@ -58,7 +58,7 @@ def export_pdf(path, destination, company, root):
         raise ValueError('Nom entreprise obligatoire')
     path = Path(path)
     recap = path.name.startswith('VANWA-RECAP-')
-    doc = (load_recap if recap else load_report)(path)
+    doc, payload = (load_recap_snapshot if recap else load_report_snapshot)(path)
     ident = doc['recap_id' if recap else 'report_id']
     sections = (build_recap_sections if recap else build_sections)(doc)
     styles = getSampleStyleSheet()
@@ -79,7 +79,7 @@ def export_pdf(path, destination, company, root):
         line(title, 'Heading2')
         for label, value in rows:
             line(f'{label} : {value}')
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
     line('Signatures associées', 'Heading2')
     found = False
     for candidate in list_signatures(root):

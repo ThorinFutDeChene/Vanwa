@@ -55,6 +55,11 @@ def load_report(path):
     )
 
 
+def load_report_snapshot(path):
+    return load_document(path,deserialize=deserialize_report,
+                         relative_path=report_relative_path,strict_date=False,with_payload=True)
+
+
 def list_reports(root):
     return list_documents(
         root,

@@ -54,6 +54,11 @@ def save_recap(root, recap):
     )
 
 
+def load_recap_snapshot(path):
+    return load_document(path,deserialize=deserialize_recap,
+                         relative_path=recap_relative_path,strict_date=True,with_payload=True)
+
+
 def list_recaps(root):
     return list_documents(
         root,

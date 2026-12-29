@@ -10,7 +10,7 @@ from recap_storage import load_recap
 from report_storage import load_report
 from report_index import build_index, RecapEntry, ReportEntry
 
-from native_report import clear_report_rows
+from native_report import physical_proof_rows
 from report_detail import (
     BG, PANEL, FG, MUTED, COPPER, GREEN, RED, ORANGE,
     DISCLAIMER, document_disclaimer,
@@ -214,7 +214,8 @@ def build_recap_sections(recap):
                 ("Méthode envisagée" if "physical_attempt" in support else "Méthode physique" if "native_ssd_metrics" in support or "physical_hdd_metrics" in support else "Méthode simulée", support["method"]),
                 ("Résultat technique", support["technical_result"]),
                 ("Détail du contrôle", support["technical_detail"]),
-                *clear_report_rows(support.get("native_ssd_metrics")),
+                *physical_proof_rows(support.get("native_ssd_metrics"),support.get("physical_hdd_metrics"),
+                                    capacity=support["capacity_bytes"],exported=support["exported"]),
                 *((("Journal de diagnostic", support["physical_attempt"]["journal_id"]), ("Code de cause", support["physical_attempt"]["code"])) if "physical_attempt" in support else ()),
                 (
                     "Export JSON",

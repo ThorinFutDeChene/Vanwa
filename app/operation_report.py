@@ -280,6 +280,24 @@ def confirm_existing_report(root, report, payload):
         os.close(root_fd)
 
 
+
+def confirm_physical_report_before_cleanup(outcome,guard):
+    """Check original exported bytes and durable identity before deleting a journal."""
+    if outcome.technical_result!="SUCCÈS" or not outcome.exported or not outcome.payload:
+        raise ValueError("Rapport physique réussi et durable requis")
+    report=deserialize_report(outcome.payload.decode("utf-8"))
+    if (serialize_report(report).encode("utf-8")!=outcome.payload or report["simulation"]
+            or not report["physical_verified"] or report["operation"]["result"]!="SUCCÈS"
+            or report["operation"]["method"]!=outcome.method):
+        raise ValueError("Preuve physique non confirmée")
+    root=guard.check()
+    path=confirm_existing_report(root,report,outcome.payload)
+    if path!=Path(outcome.path):
+        raise OSError("Chemin de rapport substitué")
+    guard.check()
+    return report["report_id"]
+
+
 def retry_operation_export(root, outcome):
     """Retry documentation only, never the erasure engine."""
 
