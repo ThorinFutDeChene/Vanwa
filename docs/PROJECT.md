@@ -1,16 +1,20 @@
 # Vanwa
 
 Publisher: Thorinux Systems
-Version Manager: 0.1.0-dev12 (development candidate)
-Version ISO Eraser publiée conservée : 0.1.0-dev11 (P08.7)
-Checkpoint Manager: P08.5bis
+Version candidate Manager + ISO : 0.1.0-dev13 (non publiée)
+Checkpoint : P08.18, préparation recette P08.19
+Dernier ISO public vérifié : 0.1.0-dev11 (P08.7)
+DEV12 Manager/helper : candidat non publié, qualification Lenovo Ubuntu 26.04
+exacte acquise (preuves séparées). Le helper hôte reste en version indépendante
+0.1.0~dev12, code et protocole inchangés.
 
-DEV11 public, qualification GitHub 52394728716 ; moteur CLEAR et matrice
-protocoles préservés. P08.5bis est un lot Manager et assistant Linux seul.
-Aucune nouvelle ISO ni STABLE. Pour le parcours graphique, un helper
-installé par un administrateur dans un emplacement protégé est requis ;
-aucune élévation de script utilisateur ou de code de la clé.
-Le candidat REV2 ajoute une progression réelle téléchargement/préparation et un contrôle préventif des blocages de démontage. Qualification complète et publication restent à valider ; la recette matérielle reste séparée.
+Le candidat DEV13 intègre DEV12 et les lots P08.8 à P08.18. Les moteurs HDD,
+ATA et NVMe existants ont des gardes renforcées ; les nouvelles familles
+TCG/SAS/USB/SD/eMMC/UFS restent des diagnostics candidats non activés pour
+l'effacement. Pas de garantie PURGE universelle. Voir ERASURE_PROTOCOL_MATRIX.md
+et chaque document de lot. Pas de nouvelle ISO compilée ici, ni tag/release.
+Les recettes natives, physiques et la publication indépendante restent à
+qualifier. STABLE inchangée.
 
 ## Architecture
 

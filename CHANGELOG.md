@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-dev13 — P08.18 (unpublished ISO + Manager candidate)
+
+- Retain DEV12 graphical progress, DeviceBusy and independently versioned host helper.
+- Harden HDD scope, ATA Sanitize and NVMe identity/geometry evidence; read-only laboratory TCG/SAS/USB/SD/eMMC/UFS diagnostics, no unqualified native methods activated.
+- Add exact advisory model profiles and installed Live toolchain provenance; package isolated qualification scripts, not a new erasure authority.
+- Persist pending native operation before execution, preserve unknown state across boots, block unproven alternatives.
+- Derive CLEAR or native completion scope from validated historical reports; exact PDF snapshot digest and durable report recheck before journal cleanup.
+- Physical qualification, ISO build and Windows/Linux real-device acceptance required before release. No claim of whole-media PURGE or universal model coverage.
+
 ## 0.1.0-dev12 — P08.5bis (Manager-only development candidate)
 
 - Graphical native ISO update with explicit device-bound confirmation and native system authentication.

@@ -5,8 +5,8 @@ ERASER_NAME = "Vanwa Eraser"
 MANAGER_NAME = "Vanwa Manager"
 PUBLISHER = "Thorinux Systems"
 
-VERSION = "0.1.0-dev12"
-CHECKPOINT = "P08.5bis"
+VERSION = "0.1.0-dev13"
+CHECKPOINT = "P08.18"
 
 REPORT_PREFIX = "VANWA-"
 LEGACY_REPORT_PREFIX = "TDE-"
