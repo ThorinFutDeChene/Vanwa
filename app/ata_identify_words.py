@@ -26,5 +26,3 @@ def ascii_field(words, start, end):
     if not value or any(not 32 <= ord(ch) <= 126 for ch in value):
         raise PermissionError("ATA identification field unknown")
     return " ".join(value.split())
-
-
