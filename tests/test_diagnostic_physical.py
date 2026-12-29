@@ -31,6 +31,8 @@ class HDDDiagnosticIntegrationTests(unittest.TestCase):
     def run_engine(self, pwrite=None, pread=None):
         with patch.object(hdd_physical.os, 'geteuid', return_value=0), \
              patch.object(hdd_physical, 'inspect_exclusive', side_effect=self.evidence), \
+             patch.object(hdd_physical, 'verify_hdd_target'), \
+             patch.object(hdd_physical, 'verify_hdd_capacity'), \
              patch.object(hdd_physical.os, 'pwrite', side_effect=pwrite or (lambda fd, data, offset: len(data))), \
              patch.object(hdd_physical.os, 'pread', side_effect=pread or (lambda fd, size, offset: bytes(size))), \
              patch.object(hdd_physical.os, 'fsync'), \

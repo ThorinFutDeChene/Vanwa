@@ -4,7 +4,7 @@ import os
 import fcntl
 import time
 
-from hdd_preflight import inspect_exclusive
+from hdd_preflight import inspect_exclusive, verify_hdd_target, verify_hdd_capacity
 from hdd_engine import HDDResult
 
 BLKFLSBUF = 0x1261
@@ -160,7 +160,11 @@ def execute_hdd(disk, progress, cancelled=lambda: False):
             raise PermissionError("Privileges insuffisants")
         with inspect_exclusive(disk, writable=True) as (fd, evidence):
             wire("hdd.preflight.evidence", evidence=evidence)
-            result = overwrite_descriptor(fd, evidence, progress, cancelled)
+            result = overwrite_descriptor(
+                fd, evidence, progress, cancelled,
+                check_target=lambda: verify_hdd_target(fd, disk, evidence),
+                final_check=lambda: verify_hdd_capacity(fd, disk, evidence),
+            )
     except Exception as exc:
         wire("hdd.engine.exception", "ERROR", phase="preflight", written=result.written,
              verified=result.verified, capacity=result.capacity, write_errors=result.write_errors,
