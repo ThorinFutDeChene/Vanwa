@@ -7,6 +7,9 @@ from execution_guard import authorize_execution
 from core import fixtures, live_environment
 from hdd_capacity import validate_capacity
 from ssd_preflight import inspect_descriptor, verify_path
+from ata_identify_words import read_words
+from hdd_identify import inspect_words
+from ata_sanitize import parse_status, SanitizeState
 
 def parse_hpa(output):
     matches = re.findall(r"(?m)^\s*max sectors\s*=\s*(\d+)\s*/\s*(\d+)(?:\s*,[^\r\n]*)?\s*$", output)
@@ -27,12 +30,19 @@ def parse_dco(output):
 
 
 def query(fd, option):
-    if option not in ("-N", "--dco-identify"):
+    if option not in ("-N", "--dco-identify", "--sanitize-status"):
         raise PermissionError("Interrogation ATA en lecture seule requise")
     from diagnostic_journal import trace_command
-    return trace_command(subprocess.check_output,
-        ["hdparm", option, f"/proc/self/fd/{fd}"], text=True, timeout=20, pass_fds=(fd,),
-        env={**os.environ, "LC_ALL": "C"}, stderr=subprocess.STDOUT)
+    command = ["/usr/sbin/hdparm", option, f"/proc/self/fd/{fd}"]
+    env = {"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL":"C"}
+    if option == "--sanitize-status":
+        result = trace_command(subprocess.run, command, capture_output=True,
+            text=True, timeout=20, pass_fds=(fd,), env=env, check=False)
+        if result.returncode or result.stderr.strip():
+            raise PermissionError("Etat ATA Sanitize non confirme")
+        return result.stdout
+    return trace_command(subprocess.check_output, command, text=True, timeout=20,
+        pass_fds=(fd,), env=env, stderr=subprocess.STDOUT)
 
 
 def validate_hdd(disk):
@@ -59,22 +69,78 @@ def verify_hdd_target(fd, disk, expected=None):
     return geometry
 
 
+def identify_query(fd):
+    """Fixed read-only raw request, never journal vendor raw bytes or stderr."""
+    from diagnostic_journal import wire, exception_data, TRACE_DEPTH
+    token = TRACE_DEPTH.set(TRACE_DEPTH.get()+1)
+    try:
+        result = subprocess.run(["/usr/sbin/hdparm", "--Istdout", f"/proc/self/fd/{fd}"],
+            capture_output=True, text=True, timeout=30, check=False, pass_fds=(fd,),
+            env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL":"C"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        wire("hdd.identify.unavailable", "WARNING", exception=exception_data(exc,include_message=False))
+        return None
+    finally:
+        TRACE_DEPTH.reset(token)
+    wire("hdd.identify.read", returncode=result.returncode, stdout_length=len(result.stdout), stderr_length=len(result.stderr))
+    if result.returncode:
+        return None
+    if result.stderr.strip():
+        raise PermissionError("ATA IDENTIFY succes avec diagnostic inattendu")
+    return read_words(result.stdout, f"/proc/self/fd/{fd}")
+
+
 def read_capacity(fd, disk):
-    """Establish exact HPA/DCO capacity using positive read-only evidence."""
+    """Use raw modern positive feature evidence or both historical inquiries.
+
+    A missing/failed IDENTIFY is never used to infer missing HPA, AMAC or DCO.
+    A successful malformed or contradictory IDENTIFY is refused.
+    """
     geometry = verify_hdd_target(fd, disk)
     _, capacity, sector = geometry
-    visible, native = parse_hpa(query(fd, "-N"))
+    words = identify_query(fd)
     if verify_hdd_target(fd, disk) != geometry:
-        raise PermissionError("Geometrie HDD modifiee pendant HPA")
-    real = parse_dco(query(fd, "--dco-identify"))
-    if verify_hdd_target(fd, disk) != geometry:
-        raise PermissionError("Geometrie HDD modifiee pendant DCO")
+        raise PermissionError("Geometrie HDD modifiee pendant IDENTIFY")
+    ident = inspect_words(words, disk, capacity, sector) if words is not None else None
+    if ident is not None and ident.sanitize:
+        from diagnostic_journal import wire
+        status = parse_status(query(fd, "--sanitize-status"))
+        if verify_hdd_target(fd, disk) != geometry or status.state != SanitizeState.IDLE:
+            raise PermissionError("Etat ATA Sanitize non admissible")
+        wire("hdd.sanitize.idle_confirmed")
+    # Only valid modern raw feature absence permits omission. On the older
+    # positive path, both native maximum and real capacity must be measured.
+    visible = native = capacity // sector
+    max_needed = ident is None or ident.hpa or ident.amac
+    dco_needed = ident is None or ident.dco
+    if max_needed:
+        visible, native = parse_hpa(query(fd, "-N"))
+        if verify_hdd_target(fd, disk) != geometry:
+            raise PermissionError("Geometrie HDD modifiee pendant HPA/AMAC")
+    real = native
+    if dco_needed:
+        real = parse_dco(query(fd, "--dco-identify"))
+        if verify_hdd_target(fd, disk) != geometry:
+            raise PermissionError("Geometrie HDD modifiee pendant DCO")
     if not visible <= native <= real:
         raise ValueError("Capacites natives incoherentes")
+    if ident is not None:
+        repeated = identify_query(fd)
+        if (verify_hdd_target(fd,disk) != geometry or repeated is None or
+                inspect_words(repeated,disk,capacity,sector) != ident):
+            raise PermissionError("Preuves ATA modifiees pendant le precontrole")
     evidence = {"capacity": capacity, "visible_sectors": visible,
                 "native_sectors": native, "real_sectors": real,
                 "hpa_present": visible < native, "dco_present": native < real,
-                "logical_sector_size": sector}
+                "logical_sector_size": sector,
+                "hpa_basis":"native_max_read" if max_needed else "valid_identify_not_advertised",
+                "dco_basis":"dco_identify_read" if dco_needed else "valid_identify_not_advertised",
+                "identify_basis":"modern_raw" if ident is not None else "legacy_two_positive_queries"}
+    if ident is not None:
+        evidence.update(hpa_advertised=ident.hpa, amac_advertised=ident.amac,
+            dco_advertised=ident.dco, sanitize_advertised=ident.sanitize,
+            sanitize_basis="idle_read" if ident.sanitize else "valid_identify_not_advertised",
+            rotation_rpm=ident.rotation_rpm, firmware=ident.firmware, security_word=ident.security_word)
     validate_capacity(evidence, sector)
     return evidence
 
@@ -93,7 +159,7 @@ def power_command(fd, *options):
 
 
 @contextmanager
-def hold_hdd_awake(fd):
+def hold_hdd_awake(fd, *, check_target=lambda: None):
     """Disable ATA inactivity standby; if low APM is reported, raise it during I/O.
 
     No operation on other drives, no password/security changes, no firmware sleep
@@ -102,19 +168,22 @@ def hold_hdd_awake(fd):
     """
     from diagnostic_journal import wire, exception_data
     restore_apm = None
+    def command(*options):
+        check_target()
+        return power_command(fd, *options)
     try:
-        power_command(fd, "-S", "0")
+        command("-S", "0")
         wire("hdd.power.standby_timer_disabled", verification="command_accepted_not_readback")
         try:
-            apm_output = power_command(fd, "-B")
+            apm_output = command("-B")
         except (OSError, subprocess.SubprocessError) as exc:
             wire("hdd.power.apm_unknown", "WARNING", exception=exception_data(exc))
         else:
             match = re.search(r"APM_level\s*=\s*(\d+)", apm_output)
             if match and 1 <= int(match.group(1)) <= 127:
                 restore_apm = int(match.group(1))
-                power_command(fd, "-B", "254")
-                output = power_command(fd, "-B")
+                command("-B", "254")
+                output = command("-B")
                 verified = re.search(r"APM_level\s*=\s*(\d+|off)\b", output, re.I)
                 value = verified.group(1).lower() if verified else None
                 if value != "off" and (value is None or not 128 <= int(value) <= 255):
@@ -130,8 +199,8 @@ def hold_hdd_awake(fd):
     finally:
         if restore_apm is not None:
             try:
-                power_command(fd, "-B", str(restore_apm))
-                output = power_command(fd, "-B")
+                command("-B", str(restore_apm))
+                output = command("-B")
                 restored = re.search(r"APM_level\s*=\s*(\d+)", output)
                 if not restored or int(restored.group(1)) != restore_apm:
                     raise OSError("Restauration APM non confirmee")
@@ -149,8 +218,8 @@ def inspect_exclusive(disk, *, writable=False):
     try:
         evidence = read_capacity(fd, disk)
         if writable:
-            with hold_hdd_awake(fd):
-                verify_hdd_target(fd, disk, evidence)
+            with hold_hdd_awake(fd, check_target=lambda: verify_hdd_target(fd,disk,evidence)):
+                verify_hdd_capacity(fd, disk, evidence)
                 yield fd, evidence
         else:
             yield evidence

@@ -32,18 +32,20 @@ class HDDPreflightTests(unittest.TestCase):
             query(99,"--dco-restore")
         command.assert_not_called()
 
+    @patch("hdd_preflight.identify_query", return_value=None)
     @patch("hdd_preflight.query", side_effect=["max sectors = 100/100", "Real max sectors: 100"])
     @patch("hdd_preflight.verify_hdd_target", return_value=("8:0",51200,512))
-    def test_capacity_verified_around_each_read(self, target, request):
+    def test_capacity_verified_around_each_read(self, target, request, identify):
         disk=object()
         evidence=read_capacity(99,disk)
         self.assertEqual(evidence["capacity"],51200)
-        self.assertEqual(target.call_count,3)
+        self.assertEqual(target.call_count,4)
         self.assertEqual(request.call_args_list,[call(99,"-N"),call(99,"--dco-identify")])
 
+    @patch("hdd_preflight.identify_query", return_value=None)
     @patch("hdd_preflight.query", return_value="max sectors = 100/100")
-    @patch("hdd_preflight.verify_hdd_target", side_effect=[("8:0",51200,512),("8:0",102400,512)])
-    def test_geometry_change_blocks_dco_and_erase(self,target,request):
+    @patch("hdd_preflight.verify_hdd_target", side_effect=[("8:0",51200,512),("8:0",51200,512),("8:0",102400,512)])
+    def test_geometry_change_blocks_dco_and_erase(self,target,request,identify):
         with self.assertRaises(PermissionError):
             read_capacity(99,object())
         request.assert_called_once_with(99,"-N")
@@ -72,6 +74,21 @@ class HDDPreflightTests(unittest.TestCase):
     def test_descriptor_changed_while_inventory_checked(self, descriptor, authorize, path, validated):
         with self.assertRaises(PermissionError):
             verify_hdd_target(99,object())
+
+    @patch("hdd_preflight.validate_hdd")
+    @patch("hdd_preflight.authorize_execution")
+    @patch("hdd_preflight.os.open", return_value=99)
+    @patch("hdd_preflight.os.close")
+    @patch("hdd_preflight.read_capacity", return_value={"capacity":51200,"logical_sector_size":512})
+    @patch("hdd_preflight.hold_hdd_awake")
+    @patch("hdd_preflight.verify_hdd_capacity", side_effect=PermissionError("changed after power prep"))
+    def test_capacity_checked_after_awake_before_yield(self, final, awake, read, close, opened, auth, validate):
+        from types import SimpleNamespace
+        with self.assertRaises(PermissionError):
+            with inspect_exclusive(SimpleNamespace(path="/dev/fake"),writable=True):
+                self.fail("No descriptor can be yielded")
+        final.assert_called_once()
+        close.assert_called_once_with(99)
 
     @patch("hdd_preflight.live_environment", return_value=False)
     @patch("hdd_preflight.os.open")
@@ -105,6 +122,14 @@ class PowerPolicyTests(unittest.TestCase):
     def test_unsupported_apm_not_changed(self, command):
         with hold_hdd_awake(99): pass
         self.assertEqual(command.call_args_list, [call(99, '-S', '0'), call(99, '-B')])
+
+    @patch('hdd_preflight.power_command', side_effect=['timer=0','APM_level = 64','set','APM_level = 254'])
+    def test_changed_device_never_gets_apm_restore(self, command):
+        from unittest.mock import Mock
+        check=Mock(side_effect=[None,None,None,None,PermissionError('device changed')])
+        with hold_hdd_awake(99,check_target=check): pass
+        self.assertEqual(command.call_args_list[-1],call(99,'-B'))
+        self.assertEqual(command.call_count,4)
 
     @patch('hdd_preflight.power_command', side_effect=OSError('standby timer refused'))
     def test_timer_failure_prevents_physical_work(self, command):

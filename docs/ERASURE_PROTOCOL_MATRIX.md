@@ -506,3 +506,15 @@ aucune copie intégrale ou téléchargement de firmware.
 [LC6]: https://metadata.ftp-master.debian.org/changelogs/main/s/sg3-utils/sg3-utils_1.48-3~deb13u1_copyright
 [LC7]: https://metadata.ftp-master.debian.org/changelogs/main/s/sedutil/sedutil_1.20.0-2_copyright
 [LC8]: https://metadata.ftp-master.debian.org/changelogs/main/m/mmc-utils/mmc-utils_0%2Bgit20240329.f757f413-1_copyright
+
+### P08.8/P08.9 candidate — logical HDD coverage (not yet released)
+
+Positive modern rotating ATA IDENTIFY capability evidence allows the known
+logical HDD path to omit unsupported HPA/AMAC or DCO inquiries only when the
+valid current feature record establishes absence. Announced features require
+positive read-only capacity evidence; unknown/legacy uses the two existing
+positive checks. No capacity setter and no automatic native operation.
+The open descriptor, current target inventory and geometry are revalidated
+throughout write/readback and initial capacity evidence must match the final
+read-only proof. Synthetic fixture validation is not physical qualification.
+See `P08.8-P08.9-hdd-revalidation.md`.
