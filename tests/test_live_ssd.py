@@ -190,6 +190,18 @@ class ProtocolTests(unittest.TestCase):
             asdict(self.plan),
         )
 
+    def test_nvme_client_requires_scope_proof(self):
+        disk = replace(self.disk, path="/dev/nvme0n1", kind="NVMe", transport="nvme")
+        plan = {"path": disk.path, "serial": disk.serial, "major_minor": disk.major_minor,
+                "capacity": disk.size, "method": "NVMe Sanitize Block Erase", "controller": "/dev/nvme0",
+                "nsid": 1, "identity_evidence": "b" * 64}
+        self.assertEqual(client.validate_plan(disk, plan, None), plan)
+        for changed in ({**plan, "identity_evidence": ""}, {**plan, "controller": "/dev/nvme1"},
+                        {**plan, "nsid": True}):
+            with self.assertRaises(PermissionError): client.validate_plan(disk, changed, None)
+        missing = dict(plan); del missing["identity_evidence"]
+        with self.assertRaises(PermissionError): client.validate_plan(disk, missing, None)
+
     def test_client_wrong_serial(self):
         with self.assertRaises(PermissionError):
             client.validate_plan(

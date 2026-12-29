@@ -37,6 +37,7 @@ class NVMeBackendTests(unittest.TestCase):
             1,
             self.disk.serial,
             self.disk.major_minor,
+            "a" * 64,
         )
 
         self.caps = parse_controller({
@@ -63,6 +64,7 @@ class NVMeBackendTests(unittest.TestCase):
 
         self.runner = Mock()
         self.runner.return_value.returncode = 0
+        self.runner.return_value.stderr = ""
 
         self.native = backend.NativeNVMe(
             42,
@@ -118,6 +120,14 @@ class NVMeBackendTests(unittest.TestCase):
                     ),
                 )
             )
+
+    def test_missing_confirmation_scope_proof_refused(self):
+        with self.assertRaises(PermissionError):
+            backend.prepare_operation(replace(self.preflight, scope=replace(self.scope, identity_evidence="")))
+        self.assertEqual(self.plan.identity_evidence, self.scope.identity_evidence)
+        with self.assertRaises(PermissionError):
+            self.native.start_sanitize(replace(self.plan, identity_evidence="b" * 64))
+        self.runner.assert_not_called()
 
     def test_native_sanitize_actions(self):
         for method, action in backend.SANITIZE_ACTIONS.items():

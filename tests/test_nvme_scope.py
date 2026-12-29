@@ -1,5 +1,6 @@
 import sys
 import unittest
+import tempfile
 
 from pathlib import Path
 from dataclasses import replace
@@ -10,7 +11,7 @@ sys.path.insert(
 
 from core import Disk
 from nvme_caps import parse_controller
-from nvme_scope import validate_scope
+from nvme_scope import validate_scope, validate_topology
 
 
 class NVMeScopeTests(unittest.TestCase):
@@ -134,6 +135,27 @@ class NVMeScopeTests(unittest.TestCase):
             allocated_ids=[7],
         )
         self.assertEqual(result.nsid, 7)
+
+    def test_native_topology_and_multiple_controller_refusal(self):
+        scope = self.validate()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ctrls = root / 'class/nvme'; ctrls.mkdir(parents=True)
+            blocks = root / 'class/block'; blocks.mkdir(parents=True)
+            phys = root / 'devices/pci/nvme0'; phys.mkdir(parents=True)
+            ns = phys / 'nvme0n1'; ns.mkdir()
+            (phys / 'transport').write_text('pcie\n')
+            (phys / 'subsysnqn').write_text('nqn.example\n')
+            (ctrls / 'nvme0').symlink_to(phys)
+            (blocks / 'nvme0n1').symlink_to(ns)
+            self.assertEqual(validate_topology(self.disk, scope, sysroot=root), (str(phys), str(ns), 'nqn.example'))
+            extra = ctrls / 'nvme1'; extra.mkdir()
+            (extra / 'subsysnqn').write_text('nqn.example\n')
+            with self.assertRaises(PermissionError): validate_topology(self.disk, scope, sysroot=root)
+            (extra / 'subsysnqn').write_text('nqn.other\n')
+            (phys / 'transport').write_text('tcp\n')
+            with self.assertRaises(PermissionError): validate_topology(self.disk, scope, sysroot=root)
+
 
 
 if __name__ == "__main__":

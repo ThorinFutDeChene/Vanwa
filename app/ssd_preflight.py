@@ -147,7 +147,7 @@ def inspect_exclusive(disk, *, expose_fd=False):
         verify_path(fd, disk)
 
         if disk.kind == "NVMe":
-            evidence = collect_evidence(disk)
+            evidence = collect_evidence(disk, geometry)
             capabilities = evidence.capabilities
             scope = evidence.scope
 

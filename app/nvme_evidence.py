@@ -1,12 +1,11 @@
 """Read-only NVMe scope evidence collection."""
 
-import json
-import os
 import re
 import subprocess
 
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from nvme_namespace import strict_json, namespace_identity, controller_identity, digest
 
 from execution_guard import authorize_probe
 from nvme_caps import parse_controller, NVMeCapabilities, uint
@@ -14,6 +13,7 @@ from nvme_scope import (
     NVMeScope,
     validate_scope,
     validate_namespace_ids,
+    validate_topology,
 )
 
 
@@ -26,14 +26,16 @@ class NVMeEvidence:
 def native_json(*args):
     from diagnostic_journal import trace_command
     result = trace_command(subprocess.run,
-        ["nvme", *args, "-o", "json"],
+        ["/usr/sbin/nvme", *args, "-o", "json"],
         capture_output=True,
         text=True,
         check=True,
         timeout=30,
-        env={**os.environ, "LC_ALL": "C"},
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
     )
-    data = json.loads(result.stdout)
+    if result.returncode or result.stderr.strip():
+        raise PermissionError("Native NVMe interrogation failed")
+    data = strict_json(result.stdout)
 
     if not isinstance(data, dict):
         raise PermissionError("Invalid native response")
@@ -74,26 +76,21 @@ def allocated_inventory(controller, identity, active, nsid):
         )
     except subprocess.CalledProcessError as exc:
         # Only the explicit unsupported-field response is eligible.
-        unsupported = False
-
+        responses = []
         for raw in (exc.stdout, exc.stderr):
-            try:
-                error = json.loads(raw or "")
-            except (ValueError, TypeError):
+            if not raw or not raw.strip():
                 continue
-
-            if (
-                isinstance(error, dict)
-                and error.get("type") == "nvme"
-                and isinstance(error.get("error"), str)
-                and error["error"].startswith(
-                    "Invalid Field in Command:"
-                )
-            ):
-                unsupported = True
-
-        if not unsupported:
-            raise
+            try:
+                error = strict_json(raw)
+            except (ValueError, TypeError):
+                raise exc
+            if not (isinstance(error, dict) and error.get("type") == "nvme"
+                    and isinstance(error.get("error"), str)
+                    and error["error"].startswith("Invalid Field in Command:")):
+                raise exc
+            responses.append(error)
+        if not responses or any(response != responses[0] for response in responses):
+            raise exc
 
         # NN bounds the valid NSIDs. With NN=1 and NSID=1
         # active, no additional valid namespace ID exists.
@@ -126,7 +123,7 @@ def read_namespace_id(path):
     return nsid
 
 
-def collect_once(disk):
+def collect_once(disk, geometry):
     if disk.kind != "NVMe" or disk.transport != "nvme":
         raise PermissionError("Unsupported NVMe target")
 
@@ -144,6 +141,7 @@ def collect_once(disk):
 
     identity = native_json("id-ctrl", controller)
     capabilities = parse_controller(identity)
+    ctrl_identity = controller_identity(identity, disk)
 
     serial = identity.get("sn")
 
@@ -170,19 +168,23 @@ def collect_once(disk):
         allocated_ids=allocated,
     )
 
+    topology = validate_topology(disk, scope)
+    namespace = namespace_identity(native_json("id-ns", controller, f"--namespace-id={nsid}"), disk, geometry)
     authorize_probe(disk)
-
+    if validate_topology(disk, scope) != topology:
+        raise PermissionError("NVMe topology changed")
+    scope = replace(scope, identity_evidence=digest(ctrl_identity, namespace, scope, topology))
     return NVMeEvidence(scope, capabilities)
 
 
-def collect_evidence(disk):
+def collect_evidence(disk, geometry):
     """Require two consistent observations before returning evidence.
 
     Evidence is not an exclusive device lock or an erasure authorization.
     """
 
-    first = collect_once(disk)
-    second = collect_once(disk)
+    first = collect_once(disk, geometry)
+    second = collect_once(disk, geometry)
 
     if first != second:
         raise PermissionError("NVMe evidence changed")

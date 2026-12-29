@@ -4,6 +4,7 @@ Pure validation only. No device access or destructive commands.
 """
 
 import re
+from pathlib import Path
 from dataclasses import dataclass
 
 from nvme_caps import NVMeCapabilities
@@ -16,6 +17,7 @@ class NVMeScope:
     nsid: int
     serial: str
     major_minor: str
+    identity_evidence: str = ""
 
 
 def validate_namespace_ids(values):
@@ -106,3 +108,47 @@ def validate_scope(
         serial=disk.serial,
         major_minor=disk.major_minor,
     )
+
+
+def validate_topology(disk, scope, *, sysroot=Path("/sys")):
+    """Reject fabrics, multipath and multiple controller topologies."""
+
+    namespace = sysroot / "class/block" / Path(disk.path).name
+    controller = (
+        sysroot / "class/nvme" / Path(scope.controller).name
+    )
+
+    namespace = namespace.resolve(strict=True)
+    controller = controller.resolve(strict=True)
+
+    if controller not in namespace.parents:
+        raise PermissionError("Namespace/controller mismatch")
+
+    if (
+        (controller / "transport")
+        .read_text().strip() != "pcie"
+    ):
+        raise PermissionError("Only local PCIe NVMe supported")
+
+    nqn = (controller / "subsysnqn").read_text().strip()
+
+    if not nqn:
+        raise PermissionError("Missing subsystem identity")
+
+    matches = []
+
+    for candidate in (sysroot / "class/nvme").iterdir():
+        if not re.fullmatch(r"nvme[0-9]+", candidate.name):
+            continue
+
+        candidate_nqn = (
+            candidate / "subsysnqn"
+        ).read_text().strip()
+
+        if candidate_nqn == nqn:
+            matches.append(candidate.resolve(strict=True))
+
+    if matches != [controller]:
+        raise PermissionError("Multiple NVMe controllers detected")
+
+    return (str(controller), str(namespace), nqn)

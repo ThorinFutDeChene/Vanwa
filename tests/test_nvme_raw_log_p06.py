@@ -79,6 +79,7 @@ class RawSanitizeLogTests(unittest.TestCase):
     def test_native_binary_read(self):
         runner = Mock()
         runner.return_value.returncode = 0
+        runner.return_value.stderr = b""
         runner.return_value.stdout = raw_log(65535, 0, 0)
 
         native = b.NativeNVMe(
@@ -123,6 +124,7 @@ class RawSanitizeLogTests(unittest.TestCase):
     def test_non_binary_refused(self):
         runner = Mock()
         runner.return_value.returncode = 0
+        runner.return_value.stderr = b""
         runner.return_value.stdout = "{}"
 
         native = b.NativeNVMe(

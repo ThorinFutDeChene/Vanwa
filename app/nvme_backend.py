@@ -1,6 +1,5 @@
 """Native NVMe operation planning and supervised execution."""
 
-import json
 import os
 import re
 import stat
@@ -9,7 +8,6 @@ import struct
 import time
 
 from dataclasses import dataclass
-from pathlib import Path
 from enum import Enum
 from math import isfinite
 
@@ -17,7 +15,8 @@ from core import live_environment
 from execution_guard import authorize_probe
 from nvme_caps import NVMeCapabilities, uint
 from nvme_evidence import collect_evidence
-from nvme_scope import NVMeScope
+from nvme_scope import NVMeScope, validate_topology
+from nvme_namespace import parse_format_geometry, strict_json
 from policy import NVME_PRIORITY
 from ssd_preflight import (
     SSDPreflight,
@@ -58,6 +57,7 @@ class NVMePlan:
     major_minor: str
     capacity: int
     method: str
+    identity_evidence: str = ""
 
 
 @dataclass(frozen=True)
@@ -114,6 +114,7 @@ def prepare_operation(preflight, requested_method=None):
         or scope.major_minor != preflight.major_minor
         or not 1 <= scope.nsid < 0xffffffff
         or preflight.capacity <= 0
+        or re.fullmatch(r"[a-f0-9]{64}", scope.identity_evidence) is None
     ):
         raise PermissionError("Scope identity mismatch")
 
@@ -140,6 +141,7 @@ def prepare_operation(preflight, requested_method=None):
         preflight.major_minor,
         preflight.capacity,
         method,
+        scope.identity_evidence,
     )
 
 
@@ -163,7 +165,7 @@ def parse_sanitize_log(data):
 
     try:
         if isinstance(data, str):
-            data = json.loads(data)
+            data = strict_json(data)
 
         status = uint(data["sstat"], 16)
         progress = uint(data["sprog"], 16)
@@ -202,83 +204,7 @@ def parse_sanitize_log(data):
     )
 
 
-def parse_format_geometry(data):
-    if not isinstance(data, dict):
-        raise PermissionError("Invalid namespace geometry")
 
-    try:
-        flbas = uint(data["flbas"], 8)
-        dps = uint(data["dps"], 8)
-        lbafs = data["lbafs"]
-
-        index = (flbas & 0x0f) | ((flbas & 0x60) >> 1)
-
-        if not isinstance(lbafs, list):
-            raise ValueError("Invalid LBA format list")
-
-        if index >= len(lbafs):
-            raise ValueError("Unknown LBA format")
-
-        entry = lbafs[index]
-        metadata = uint(entry["ms"], 16)
-        exponent = uint(entry["ds"], 8)
-
-        if not 9 <= exponent <= 16:
-            raise ValueError("Invalid LBA size")
-
-        return (
-            index,
-            (flbas >> 4) & 1,
-            dps & 7,
-            (dps >> 3) & 1,
-            1 << exponent,
-            metadata,
-        )
-
-    except (ValueError, TypeError, KeyError, IndexError):
-        raise PermissionError("Unknown namespace geometry")
-
-
-def validate_topology(disk, scope):
-    """Reject fabrics, multipath and multiple controller topologies."""
-
-    namespace = Path("/sys/class/block") / Path(disk.path).name
-    controller = (
-        Path("/sys/class/nvme") / Path(scope.controller).name
-    )
-
-    namespace = namespace.resolve(strict=True)
-    controller = controller.resolve(strict=True)
-
-    if controller not in namespace.parents:
-        raise PermissionError("Namespace/controller mismatch")
-
-    if (
-        (controller / "transport")
-        .read_text().strip() != "pcie"
-    ):
-        raise PermissionError("Only local PCIe NVMe supported")
-
-    nqn = (controller / "subsysnqn").read_text().strip()
-
-    if not nqn:
-        raise PermissionError("Missing subsystem identity")
-
-    matches = []
-
-    for candidate in Path("/sys/class/nvme").iterdir():
-        if not re.fullmatch(r"nvme[0-9]+", candidate.name):
-            continue
-
-        candidate_nqn = (
-            candidate / "subsysnqn"
-        ).read_text().strip()
-
-        if candidate_nqn == nqn:
-            matches.append(candidate.resolve(strict=True))
-
-    if matches != [controller]:
-        raise PermissionError("Multiple NVMe controllers detected")
 
 
 class NativeNVMe:
@@ -300,7 +226,7 @@ class NativeNVMe:
         authorize_probe(self.disk)
 
         verify_path(self.namespace_fd, self.disk)
-        inspect_descriptor(self.namespace_fd, self.disk)
+        geometry = inspect_descriptor(self.namespace_fd, self.disk)
 
         descriptor = os.fstat(self.controller_fd)
         current = os.stat(
@@ -319,10 +245,19 @@ class NativeNVMe:
 
         validate_topology(self.disk, self.scope)
 
-        current = collect_evidence(self.disk)
+        current = collect_evidence(self.disk, geometry)
 
         if current.scope != self.scope:
             raise PermissionError("NVMe scope changed")
+        verify_path(self.namespace_fd, self.disk)
+        if inspect_descriptor(self.namespace_fd, self.disk) != geometry:
+            raise PermissionError("NVMe namespace changed after interrogation")
+        current_controller = os.stat(self.scope.controller, follow_symlinks=False)
+        if (not stat.S_ISCHR(current_controller.st_mode)
+                or (current_controller.st_rdev, current_controller.st_ino, current_controller.st_dev)
+                != (descriptor.st_rdev, descriptor.st_ino, descriptor.st_dev)):
+            raise PermissionError("NVMe controller changed after interrogation")
+        validate_topology(self.disk, self.scope)
 
         return current.capabilities
 
@@ -354,10 +289,10 @@ class NativeNVMe:
             (*options, "-o", "json"),
         )
 
-        if result.returncode != 0:
+        if result.returncode != 0 or result.stderr.strip():
             raise OSError("Native NVMe interrogation failed")
 
-        data = json.loads(result.stdout)
+        data = strict_json(result.stdout)
 
         if not isinstance(data, dict):
             raise ValueError("Invalid NVMe response")
@@ -371,7 +306,7 @@ class NativeNVMe:
             binary=True,
         )
 
-        if result.returncode != 0:
+        if result.returncode != 0 or result.stderr.strip():
             raise OSError("Native Sanitize log interrogation failed")
 
         if type(result.stdout) is not bytes:
@@ -397,6 +332,7 @@ class NativeNVMe:
             or plan.serial != self.disk.serial
             or plan.major_minor != self.disk.major_minor
             or plan.capacity != self.disk.size
+            or plan.identity_evidence != self.scope.identity_evidence
             or caps.blockers
             or plan.method not in caps.methods
         ):

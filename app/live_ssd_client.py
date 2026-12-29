@@ -89,7 +89,13 @@ def validate_plan(disk, plan, method):
         methods = ATA_PRIORITY if disk.kind == "SSD" else NVME_PRIORITY
         expected_fields = {"path", "serial", "major_minor", "capacity", "method"}
         if disk.kind == "NVMe":
-            expected_fields |= {"controller", "nsid"}
+            expected_fields |= {"controller", "nsid", "identity_evidence"}
+            if not isinstance(plan.get("identity_evidence"), str) or re.fullmatch(r"[a-f0-9]{64}", plan["identity_evidence"]) is None:
+                raise PermissionError("Invalid NVMe scope proof")
+            match = re.fullmatch(r"/dev/(nvme[0-9]+)n[0-9]+", disk.path)
+            if (match is None or plan.get("controller") != "/dev/" + match.group(1)
+                    or type(plan.get("nsid")) is not int or not 1 <= plan["nsid"] < 0xffffffff):
+                raise PermissionError("Invalid NVMe scope identity")
         if (plan.get("method") not in methods or set(plan) != expected_fields
                 or type(plan["capacity"]) is not int):
             raise PermissionError("Unexpected native method or plan")
