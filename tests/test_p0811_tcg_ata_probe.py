@@ -34,7 +34,7 @@ class ReceiveTests(unittest.TestCase):
             for k, v in changed.items():
                 setattr(hdr, k, v)
             return 0
-        with patch('tcg_ata_probe.fcntl.ioctl', side_effect=fake):
+        with patch('scsi_receive.fcntl.ioctl', side_effect=fake):
             return _receive(42)
 
     def test_exact_receive_only(self):
