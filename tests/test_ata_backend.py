@@ -58,6 +58,9 @@ class ATABackendTests(unittest.TestCase):
 
         self.native.check_target = Mock()
         self.native.identify = Mock(return_value=self.caps)
+        from ata_sanitize import SanitizeStatus, SanitizeState
+        self.read_status = self.native.read_status
+        self.native.read_status = Mock(return_value=SanitizeStatus(SanitizeState.IDLE))
 
     def test_sanitize_methods(self):
         for method, options in backend.SANITIZE_COMMANDS.items():
@@ -79,6 +82,18 @@ class ATABackendTests(unittest.TestCase):
                         "/proc/self/fd/42",
                     ],
                 )
+
+    def test_status_success_with_stderr_is_not_idle(self):
+        from ata_sanitize import SanitizeState
+        self.runner.return_value.stdout='State: SD0'
+        self.runner.return_value.stderr='Unexpected warning'
+        self.assertEqual(self.read_status().state,SanitizeState.UNKNOWN)
+
+    def test_changed_independent_status_refuses_native_command(self):
+        from ata_sanitize import SanitizeState, SanitizeStatus
+        self.native.read_status.return_value=SanitizeStatus(SanitizeState.RUNNING)
+        with self.assertRaises(PermissionError):self.native.start_sanitize(self.plan)
+        self.runner.assert_not_called()
 
     def test_descriptor_inherited(self):
         self.native.start_sanitize(self.plan)

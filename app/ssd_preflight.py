@@ -14,6 +14,7 @@ from execution_guard import authorize_probe
 from ssd_capabilities import probe_capabilities
 from nvme_evidence import collect_evidence
 from ssd_preflight_error import classify
+from ata_sanitize_evidence import announced as sanitize_announced, collect as collect_ata_sanitize
 
 BLKGETSIZE64 = 0x80081272
 BLKSSZGET = 0x1268
@@ -153,6 +154,12 @@ def inspect_exclusive(disk, *, expose_fd=False):
         else:
             capabilities = probe_capabilities(disk)
             scope = None
+            # Observe the independent Sanitize state even when Security alone
+            # is frozen. This does not bypass the existing Security gate.
+            if (sanitize_announced(capabilities) and capabilities.security_known
+                    and not capabilities.locked and not capabilities.security_enabled
+                    and capabilities.security_count_expired is not True):
+                scope = collect_ata_sanitize(fd,disk,geometry,capabilities)
 
         if capabilities.blockers:
             raise classify(capabilities, disk.kind)

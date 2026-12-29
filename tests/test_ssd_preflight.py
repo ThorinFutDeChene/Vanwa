@@ -110,6 +110,19 @@ class SSDPreflightTests(unittest.TestCase):
         self.assertIsNone(result.scope)
         self.closed.assert_called_once_with(42)
 
+    def test_sanitize_evidence_required_and_freeze_not_overridden(self):
+        self.probe.return_value=replace(self.caps,sanitize_supported=True,block_erase=True,frozen=True)
+        with patch.object(preflight,'collect_ata_sanitize',return_value='idle-proof') as observed:
+            with self.assertRaises(SSDPreflightBlocked) as cm:self.inspect()
+            self.assertEqual(cm.exception.code,'ATA_FROZEN')
+            observed.assert_called_once()
+        self.probe.return_value=replace(self.probe.return_value,frozen=False)
+        with patch.object(preflight,'collect_ata_sanitize',side_effect=SSDPreflightBlocked('ATA_SANITIZE_NOT_IDLE')):
+            with self.assertRaises(SSDPreflightBlocked) as cm:self.inspect()
+            self.assertEqual(cm.exception.code,'ATA_SANITIZE_NOT_IDLE')
+        with patch.object(preflight,'collect_ata_sanitize',return_value='idle-proof'):
+            self.assertEqual(self.inspect().scope,'idle-proof')
+
     def test_exclusive_read_only(self):
         self.inspect()
 

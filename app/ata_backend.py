@@ -16,7 +16,7 @@ from ata_physical import (
     prepare_operation,
     validate_result,
 )
-from ata_sanitize import parse_status, supervise_sanitize
+from ata_sanitize import parse_status, supervise_sanitize, SanitizeStatus, SanitizeState
 from ssd_preflight import (
     inspect_descriptor,
     verify_path,
@@ -92,6 +92,8 @@ class NativeATA:
     def read_status(self):
         result = self.invoke(("--sanitize-status",))
 
+        if result.returncode == 0 and result.stderr.strip():
+            return SanitizeStatus(SanitizeState.UNKNOWN)
         return parse_status(
             result.stdout + "\n" + result.stderr,
             result.returncode,
@@ -115,6 +117,10 @@ class NativeATA:
 
         if caps.blockers or plan.method not in caps.methods:
             raise PermissionError("ATA capability changed")
+        # The supervisor already checked before the start boundary, but
+        # IDENTIFY itself can take time. Re-read independent state now.
+        if self.read_status().state != SanitizeState.IDLE:
+            raise PermissionError("ATA Sanitize state changed before start")
 
         result = self.invoke((
             "--yes-i-know-what-i-am-doing",
