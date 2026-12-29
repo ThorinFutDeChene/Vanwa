@@ -135,6 +135,16 @@ printf '%s\n' 'vanwa ALL=(root) NOPASSWD: /usr/bin/python3 -I /opt/vanwa/live_ss
 chmod 0440 config/includes.chroot/etc/sudoers.d/vanwa-ssd
 chown -R root:root config/includes.chroot/opt/vanwa
 chmod -R go-w config/includes.chroot/opt/vanwa
+# Ship explicitly separate qualification-only diagnostic entry points.
+# No autostart, menu action, or additional sudo permission.
+mkdir -p config/includes.chroot/opt/vanwa-lab/scripts config/includes.chroot/usr/share/vanwa
+ln -s ../vanwa config/includes.chroot/opt/vanwa-lab/app
+for name in inspect-tcg-discovery.py probe-tcg-ata.py probe-sas.py probe-removable.py probe-embedded.py inspect-emmc-ext-csd.py; do
+    install -m 0555 "/src/scripts/$name" "config/includes.chroot/opt/vanwa-lab/scripts/$name"
+done
+chown -R root:root config/includes.chroot/opt/vanwa-lab
+chmod -R go-w config/includes.chroot/opt/vanwa-lab
+install -m 0555 /src/scripts/live-toolchain.py config/includes.chroot/usr/share/vanwa/live-toolchain.py
 install -m 755 /src/scripts/live-launch.sh config/includes.chroot/usr/local/bin/vanwa-live-launch
 install -m 755 /src/scripts/live-data.sh config/includes.chroot/usr/local/bin/vanwa-live-data
 # Do not auto-suspend/power off just because the Live session is idle.
@@ -247,6 +257,8 @@ python3 -c 'import tkinter, PIL.ImageTk, reportlab, qrcode'
 
 # Record the exact tool versions from the live filesystem, not the host.
 dpkg-query -W -f='VANWA_TOOL_PACKAGE=${binary:Package}\t${Version}\n' hdparm nvme-cli smartmontools util-linux nwipe
+python3 -I /usr/share/vanwa/live-toolchain.py / /usr/share/vanwa/toolchain.json
+chmod 0444 /usr/share/vanwa/toolchain.json
 echo "VANWA_CRITICAL_DEPENDENCIES_OK=1"
 EOF
 
@@ -262,7 +274,16 @@ done
 xorriso -indev live-image-amd64.hybrid.iso -report_el_torito plain > "/out/$ISO.boot-report.txt" 2>&1
 VERIFY=$(mktemp -d /build/vanwa-verify.XXXXXXXX)
 xorriso -osirrox on -indev live-image-amd64.hybrid.iso -extract /live/filesystem.squashfs "$VERIFY/filesystem.squashfs"
-unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa etc/systemd/logind.conf.d/90-vanwa-idle.conf etc/systemd/sleep.conf.d/90-vanwa-sleep.conf etc/X11/xorg.conf.d/90-vanwa-screen.conf etc/systemd/system/sleep.target etc/systemd/system/suspend.target etc/systemd/system/hibernate.target etc/systemd/system/hybrid-sleep.target etc/systemd/system/suspend-then-hibernate.target usr/local/bin/vanwa-live-data etc/systemd/system/vanwa-data.service
+unsquashfs -no-progress -d "$VERIFY/root" "$VERIFY/filesystem.squashfs" opt/vanwa etc/systemd/logind.conf.d/90-vanwa-idle.conf etc/systemd/sleep.conf.d/90-vanwa-sleep.conf etc/X11/xorg.conf.d/90-vanwa-screen.conf etc/systemd/system/sleep.target etc/systemd/system/suspend.target etc/systemd/system/hibernate.target etc/systemd/system/hybrid-sleep.target etc/systemd/system/suspend-then-hibernate.target usr/local/bin/vanwa-live-data etc/systemd/system/vanwa-data.service \
+    opt/vanwa-lab usr/share/vanwa var/lib/dpkg/status \
+    usr/sbin/hdparm usr/sbin/nvme usr/sbin/smartctl usr/bin/lsblk usr/sbin/blockdev usr/sbin/nwipe \
+    usr/share/doc/hdparm/copyright usr/share/doc/nvme-cli/copyright usr/share/doc/smartmontools/copyright \
+    usr/share/doc/util-linux/copyright usr/share/doc/nwipe/copyright
+test "$(readlink "$VERIFY/root/opt/vanwa-lab/app")" = ../vanwa
+for name in inspect-tcg-discovery.py probe-tcg-ata.py probe-sas.py probe-removable.py probe-embedded.py inspect-emmc-ext-csd.py; do
+    cmp -- "/src/scripts/$name" "$VERIFY/root/opt/vanwa-lab/scripts/$name"
+done
+cmp -- /src/scripts/live-toolchain.py "$VERIFY/root/usr/share/vanwa/live-toolchain.py"
 cmp -- /src/scripts/live-data.sh "$VERIFY/root/usr/local/bin/vanwa-live-data"
 grep -Fxq 'ExecStart=/usr/local/bin/vanwa-live-data' "$VERIFY/root/etc/systemd/system/vanwa-data.service"
 cmp -- /src/packaging/90-vanwa-sleep.conf "$VERIFY/root/etc/systemd/sleep.conf.d/90-vanwa-sleep.conf"
@@ -272,6 +293,10 @@ for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target sus
 done
 cmp -- /src/packaging/90-vanwa-idle.conf "$VERIFY/root/etc/systemd/logind.conf.d/90-vanwa-idle.conf"
 python3 /src/scripts/verify-live-image.py "$VERIFY/root/opt/vanwa" "/out/$VANWA_BUILD_INFO_FILE" "/out/$ISO.boot-report.txt" --commit "$VANWA_BUILD_COMMIT" | tee "/out/$ISO.verification.txt"
+python3 -I /src/scripts/live-toolchain.py "$VERIFY/root" "$VERIFY/root/usr/share/vanwa/toolchain.json" --verify | tee -a "/out/$ISO.verification.txt"
+# Preserve exact JSON in build log (the manifest itself is embedded).
+cat "$VERIFY/root/usr/share/vanwa/toolchain.json"
+echo "VANWA_LIVE_LAB_SCRIPTS_EXACT=1" | tee -a "/out/$ISO.verification.txt"
 echo "VANWA_LIVE_IDLE_ACTION_IGNORE=1" | tee -a "/out/$ISO.verification.txt"
 echo "VANWA_LIVE_SLEEP_TARGETS_MASKED=1" | tee -a "/out/$ISO.verification.txt"
 echo "VANWA_LIVE_DMI_COLLECTOR_OK=1" | tee -a "/out/$ISO.verification.txt"

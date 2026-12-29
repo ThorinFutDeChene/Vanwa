@@ -518,3 +518,11 @@ The open descriptor, current target inventory and geometry are revalidated
 throughout write/readback and initial capacity evidence must match the final
 read-only proof. Synthetic fixture validation is not physical qualification.
 See `P08.8-P08.9-hdd-revalidation.md`.
+
+## Mise à jour P08.16 — couverture de développement
+
+Voir [P08.16 — profils et preuves outillage](P08.16-models-and-toolchain.md) pour
+la distinction entre moteurs existants renforcés, diagnostics candidats et
+méthodes non activées, ainsi que l'identité des binaires réellement embarqués.
+Les états de recherche ci-dessus ne deviennent pas qualifiés par une fiche
+constructeur, un détecteur ou un test simulé.

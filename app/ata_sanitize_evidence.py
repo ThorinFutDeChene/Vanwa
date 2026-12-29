@@ -92,6 +92,8 @@ def collect(fd,disk,geometry,caps,*,runner=subprocess.run,check=None):
     except (OSError,ValueError,TypeError,subprocess.SubprocessError) as exc:
         wire('ata.sanitize.evidence.refused','WARNING',exception=exception_data(exc,include_message=False))
         raise SSDPreflightBlocked('ATA_SANITIZE_EVIDENCE') from None
+    from model_profiles import journal_advisory
+    journal_advisory(disk.model,firmware,disk.transport)
     wire('ata.sanitize.evidence.state',security_frozen=caps.frozen,
          sanitize_state=status.state.value,previous_success=status.previous_success,feature_word=features,
          firmware=firmware,capacity=geometry[1],logical_sector_size=geometry[2])

@@ -177,6 +177,8 @@ def inspect_capacity(fd, disk, geometry):
                 "security_frozen":caps.frozen,
                 "native_methods":caps.methods, "native_blockers":caps.blockers}
     validate_capacity(evidence, sector)
+    from model_profiles import journal_advisory
+    journal_advisory(ident.model,ident.firmware,disk.transport)
     wire("ata.clear.preflight.capacity", evidence=evidence)
     return ident,evidence
 
